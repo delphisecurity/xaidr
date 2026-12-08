@@ -154,18 +154,27 @@ haystack = ["haystack-ai>=3.0"]
 # pool directories. Without hatchling in the test env that check skips, and
 # a skipped packaging check is indistinguishable from a passing one.
 #
-# urllib3 and ada-url are TEST ORACLES, never runtime dependencies (non-negotiable
-# 6 is untouched): tests/test_differential_oracles.py checks that every host
-# urllib.parse, httpx, urllib3 (requests) and a WHATWG parser (ada-url, the
-# parser Node.js uses) read is a host value origin reads. The HTTP clients
+# urllib3 and ada-url are TEST ORACLES here, and never a required dependency
+# (non-negotiable 6): ada-url is also the optional `parsers` extra below, and the
+# basic install still pulls in nothing. tests/test_differential_oracles.py checks
+# that every host urllib.parse, httpx, urllib3 (requests) and a WHATWG parser
+# (ada-url, the parser Node.js uses) read is a host value origin reads. The HTTP clients
 # disagree with each other about `https://corp.example\@evil.test/`, and an
 # urllib.parse-only differential is how finding 1 went unseen. Tests that need
 # these REFUSE without them (Q3, 2026-10-03); the `base` CI config deselects
 # them by marker instead of letting them skip. requests is a client the client
 # gate runs for real (tests/test_value_origin_client_gate.py), and a test oracle
 # only, like the others.
-dev = ["pytest", "hatchling>=1.18", "httpx>=0.24", "urllib3>=2", "ada-url>=1.15",
+dev = ["pytest", "hatchling>=1.18", "httpx>=0.24", "urllib3>=2", "ada-url>=4.1,<5",
        "requests>=2"]
+# Real parsers, optional. With `pip install 'xaidr[parsers]'` a URL in a tool
+# argument is read with the WHATWG URL algorithm through ada-url (the parser
+# Node.js uses), including UTS #46 for non-ASCII hosts. Without it the stdlib
+# reader runs, and a URL it cannot read whole gets the strict `unparsed` shape
+# (xaidr/scanner/url_parse.py). Never a required dependency: `dependencies`
+# above stays empty. The dev extra pins the same ada-url, so the suite runs the
+# reader the extra installs.
+parsers = ["ada-url>=4.1,<5"]
 
 [project.urls]
 Homepage = "https://github.com/delphisecurity/xaidr"

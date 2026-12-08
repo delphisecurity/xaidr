@@ -671,15 +671,46 @@ def extract_sql_all(arguments: dict) -> list:
 # enforce, nothing raises.
 
 
+def _ip_in_any(ips, networks: list) -> bool:
+    """Is any of these canonical addresses inside any of these networks?"""
+    import ipaddress
+
+    nets = []
+    for n in networks:
+        try:
+            nets.append(ipaddress.ip_network(str(n), strict=False))
+        except ValueError:
+            continue
+    for value in ips or ():
+        try:
+            ip = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if any(ip.version == net.version and ip in net for net in nets):
+            return True
+    return False
+
+
 def _url_matches(block: dict, shape) -> bool:
-    """Does one url_classifiers `match` block describe this URL?"""
+    """Does one url_classifiers `match` block describe this URL?
+
+    ``host`` matches any host a reading of the URL names, ``ip`` any address a
+    reading names (canonical, compared as a number against each network), and
+    ``unparsed`` whether the URL could be read whole."""
     if not isinstance(block, dict) or not block:
         return False
     scheme = block.get("scheme")
     if scheme and not _glob_any(shape.scheme, scheme):
         return False
     host = block.get("host")
-    if host and not _glob_any(shape.host, host):
+    if host and not any(_glob_any(h, host)
+                        for h in (shape.host, *getattr(shape, "hosts", ()))):
+        return False
+    ip = block.get("ip")
+    if ip and not _ip_in_any(getattr(shape, "ips", ()), ip):
+        return False
+    unparsed = block.get("unparsed")
+    if unparsed is not None and bool(getattr(shape, "unparsed", "")) is not bool(unparsed):
         return False
     address = block.get("address")
     if address and shape.address not in address:
@@ -813,10 +844,11 @@ def bound_faults(arguments) -> list:
                     if BOUND_SQL_PREDICATE_UNKNOWN not in faults:
                         faults.append(BOUND_SQL_PREDICATE_UNKNOWN)
 
-        # `parse_url` CAPS rather than declining: it reads `text[:MAX_URL_CHARS]`
-        # and returns a shape for the prefix, so a longer value is classified on
-        # a destination that is not the one the transport will dial. The cap is
-        # invisible in the shape, so it is asked about here.
+        # `parse_url` reads a special-scheme URL whole with the WHATWG
+        # algorithm, and its other readings (value origin's and urlsplit's)
+        # read the first MAX_URL_CHARS characters. A value past that bound is
+        # reported here, so the `bounds` group can hold every URL a reading did
+        # not read whole.
         for _path, url_value in extract_url_all(arguments):
             if isinstance(url_value, str) and len(url_value) > MAX_URL_CHARS:
                 if BOUND_URL_OVER_CAP not in faults:

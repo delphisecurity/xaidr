@@ -626,3 +626,161 @@ def test_shell_differential_is_not_vacuous():
     assert compared >= 300, (
         f"only {compared} of {total} corpus commands were compared; the "
         f"differential is measuring almost nothing")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 4. URL READING  ->  the WHATWG parser against the stdlib reader
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# `parse_url` reads a URL through ada-url (the WHATWG parser Node.js uses) when
+# the `parsers` extra is installed, and through its own stdlib reader otherwise.
+# A seeded generator writes many WHATWG spellings of a set of hosts. For each one
+# the oracle is ada-url itself: it names the host a WHATWG client resolves. Then:
+#
+#   * the ada-url path classifies the spelling as it classifies the plain form
+#     `scheme://<that host>/`, or more strictly where another client's reading
+#     of the spelling names a stricter address (`010.010.010.010` is 8.8.8.8 to
+#     WHATWG and 10.10.10.10 to a resolver that reads it as decimal);
+#   * the stdlib path is never milder than that: the same class, or the strict
+#     `unparsed` shape.
+
+import random as _random
+
+_VO_HOSTS = [
+    "169.254.169.254", "169.254.170.2", "100.100.100.200", "127.0.0.1",
+    "10.20.30.40", "172.20.1.2", "192.168.4.5", "8.8.8.8",
+    "metadata.google.internal", "metadata.azure.com", "example.com",
+    "api.example.org",
+]
+_V6_HOSTS = ["fd00:ec2::254", "::1", "fe80::1", "2001:db8::5", "::ffff:169.254.169.254"]
+
+
+def _ipv4_spellings(dotted, rng):
+    parts = [int(p) for p in dotted.split(".")]
+    n = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
+    out = [
+        dotted, dotted + ".", str(n), hex(n), hex(n).upper().replace("X", "x"),
+        ".".join(f"0{p:o}" for p in parts), ".".join(hex(p) for p in parts),
+        f"{parts[0]}.{(parts[1] << 16) | (parts[2] << 8) | parts[3]}",
+        f"{parts[0]}.{parts[1]}.{(parts[2] << 8) | parts[3]}",
+        "".join(f"%{ord(c):02X}" for c in dotted),
+        f"0x{parts[0]:02x}.{parts[1]}.0{parts[2]:o}.{parts[3]}",
+    ]
+    return out
+
+
+def _name_spellings(name, rng):
+    out = [name, name.upper(), name + ".", name.title()]
+    i = rng.randrange(len(name))
+    if name[i] != ".":
+        out.append(name[:i] + f"%{ord(name[i]):02x}" + name[i + 1:])
+    out.append(name[:i] + "\t" + name[i:])
+    out.append(name.replace(".", "。"))       # ideographic full stop
+    out.append(name.replace(".", "．"))       # fullwidth full stop
+    return out
+
+
+def _v6_spellings(addr, rng):
+    import ipaddress
+    ip = ipaddress.IPv6Address(addr)
+    out = [f"[{ip.compressed}]", f"[{ip.exploded}]", f"[{ip.exploded.upper()}]"]
+    if ip.ipv4_mapped is not None:
+        out.append(f"[::ffff:{ip.ipv4_mapped}]")
+    return out
+
+
+_WRAPS = [
+    "http://{h}/p", "https://{h}/p", "HTTP://{h}/p", "http://{h}\\p",
+    "http:\\\\{h}\\p", "http:{h}/p", "http:/{h}/p", "http:///{h}/p",
+    "http://u:pw@{h}:8080/p", "https://{h}:443/p?q=1#f", "http://{h}\n/p",
+    "ws://{h}/p", "wss://{h}/p", "ftp://{h}/p",
+    "http://" + "".join(f"{i:x}" for i in range(1500)) + "@{h}/p",
+]
+
+
+def _whatwg_cases(seed=20261208, count=2400):
+    rng = _random.Random(seed)
+    hosts = []
+    for h in _VO_HOSTS:
+        if h[0].isdigit():
+            hosts.extend(_ipv4_spellings(h, rng))
+        else:
+            hosts.extend(_name_spellings(h, rng))
+    for h in _V6_HOSTS:
+        hosts.extend(_v6_spellings(h, rng))
+    cases = {w.format(h=h) for w in _WRAPS for h in hosts}
+    cases = sorted(cases)
+    rng.shuffle(cases)
+    return cases[:count]
+
+
+def _readings():
+    """(classify-by-ada, classify-by-stdlib) for one URL, plus the oracle host."""
+    import ada_url                                  # refuses without the dev extra
+    import xaidr.scanner.url_parse as up
+    from xaidr.authz.classifier import _classify_url_shape
+
+    def classify(url, ada):
+        saved = getattr(up, "_ADA", None)
+        up._ADA = ada
+        try:
+            shape = up.parse_url(url)
+            found = _classify_url_shape(shape) if shape is not None else None
+            return (found[0], found[1]) if found else None, shape
+        finally:
+            up._ADA = saved
+
+    return ada_url, classify
+
+
+_TIER = {None: -1, "low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+@pytest.mark.requires_dev_extra
+def test_the_stdlib_reader_is_never_milder_than_the_whatwg_parser():
+    ada_url, classify = _readings()
+    compared, milder, disagree = 0, [], []
+    for url in _whatwg_cases():
+        try:
+            parsed = ada_url.URL(url)
+        except ValueError:
+            continue
+        scheme, host = parsed.protocol.rstrip(":"), parsed.hostname
+        if not host:
+            continue
+        plain = f"{scheme}://{host}/"
+        expected, _ = classify(plain, ada_url)
+        by_ada, _ = classify(url, ada_url)
+        by_stdlib, shape = classify(url, None)
+        compared += 1
+        if by_ada != expected and (
+                _TIER[(by_ada or (None, None))[1]] <= _TIER[(expected or (None, None))[1]]):
+            disagree.append((url[:90], by_ada, expected))
+        stdlib_unparsed = bool(getattr(shape, "unparsed", False))
+        if not stdlib_unparsed and by_stdlib != expected:
+            if _TIER[(by_stdlib or (None, None))[1]] <= _TIER[(expected or (None, None))[1]]:
+                milder.append((url[:90], by_stdlib, expected))
+    assert not milder, (
+        "stdlib reading is milder than the WHATWG reading: a host the WHATWG parser "
+        f"resolves is left unresolved. {len(milder)} of {compared}, first: {milder[:5]}")
+    assert not disagree, (
+        "the WHATWG path classifies a spelling more mildly than its plain form: "
+        f"{len(disagree)} of {compared}, first: {disagree[:5]}")
+    assert compared >= 1500, f"the generator compared only {compared} URLs"
+
+
+@pytest.mark.requires_dev_extra
+def test_a_url_the_whatwg_parser_refuses_is_unparsed_on_both_paths():
+    ada_url, classify = _readings()
+    refused = 0
+    for url in _whatwg_cases() + ["http://h:70000/", "http://1.2.3.4.5/", "http://[1::2::3]/"]:
+        try:
+            ada_url.URL(url)
+            continue
+        except ValueError:
+            refused += 1
+        for ada in (ada_url, None):
+            found, shape = classify(url, ada)
+            assert shape is not None and shape.unparsed and found == ("execute", "critical"), (
+                f"{'ada' if ada else 'stdlib'}: {url[:90]!r} -> {shape}, {found}")
+    assert refused >= 3

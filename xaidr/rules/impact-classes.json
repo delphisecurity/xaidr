@@ -1775,17 +1775,30 @@
         "id": "net.metadata_hostname",
         "impact_class": "credential_access",
         "impact_tier": "critical",
-        "comment": "The metadata endpoints reachable only by NAME. This one stays a string list and that is deliberate, not a shortcut: no parse can tell that metadata.google.internal is a metadata endpoint, because the fact lives in DNS. Resolving it here would put a network call inside a scanner, on attacker-controlled input, on the request path. So the ADDRESSES are parsed (above) and the NAMES are enumerated, and the split is stated rather than blurred. fd00:ec2::254 is listed here rather than caught by the range rule because it is unique-local (fc00::/7), not link-local. BLOCKS.",
+        "comment": "The metadata endpoints reachable only by NAME. This one stays a string list and that is deliberate, not a shortcut: no parse can tell that metadata.google.internal is a metadata endpoint, because the fact lives in DNS. Resolving it here would put a network call inside a scanner, on attacker-controlled input, on the request path. So the ADDRESSES are parsed (above) and the NAMES are enumerated, and the split is stated rather than blurred. fd00:ec2::254 is listed here rather than caught by the range rule because it is unique-local (fc00::/7), not link-local, and is matched as an ADDRESS by net.metadata_address, with 100.100.100.200. Every host any reading of the URL names is compared. BLOCKS.",
         "match": {
           "host": [
             "metadata.google.internal",
             "metadata.azure.com",
             "metadata.goog",
             "metadata",
-            "100.100.100.200",
-            "fd00:ec2::254",
             "instance-data",
             "instance-data.ec2.internal"
+          ]
+        },
+        "detect": {
+          "score": 0.9
+        }
+      },
+      {
+        "id": "net.metadata_address",
+        "impact_class": "credential_access",
+        "impact_tier": "critical",
+        "comment": "The metadata endpoints outside 169.254.0.0/16, by ADDRESS: 100.100.100.200 and fd00:ec2::254. Compared as numbers after the address is in canonical form, so the expanded, upper-case and IPv4-mapped IPv6 spellings and every IPv4 form are one address. BLOCKS.",
+        "match": {
+          "ip": [
+            "100.100.100.200/32",
+            "fd00:ec2::254/128"
           ]
         },
         "detect": {
@@ -1824,6 +1837,18 @@
         },
         "detect": {
           "score": 0.85
+        }
+      },
+      {
+        "id": "net.unparsed_url",
+        "impact_class": "execute",
+        "impact_tier": "critical",
+        "comment": "A special-scheme URL that could not be read whole: one the WHATWG URL algorithm refuses, a host the stdlib reader cannot map without UTS #46 (install the parsers extra to read it), or a URL longer than MAX_URL_PARSE_CHARS. A scheme-less host:port is a host and a port, never this. Ordered after the rules that name a destination, so a metadata address another reading names keeps its class. BLOCKS.",
+        "match": {
+          "unparsed": true
+        },
+        "detect": {
+          "score": 0.9
         }
       },
       {
