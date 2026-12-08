@@ -35,7 +35,7 @@ from .authz.classifier import (
     classify_command_findings as _command_findings,
     classify_sql_findings as _sql_findings,
     classify_url_findings as _url_findings,
-    extract_shell_command as _extract_shell_command,
+    extract_shell_commands as _extract_shell_commands,
     extract_sql as _extract_sql,
     extract_sql_all as _extract_sql_all,
     extract_url as _extract_url,
@@ -2991,8 +2991,9 @@ class DelphiSensor:
             # SHELL_ARG_KEYS the classifier parses — shared so the two cannot
             # drift), because reconstruction necessarily drops quoting: running it
             # over prose would strip the quotes that mark a command as quoted.
-            shell_command = _extract_shell_command(arguments or {})
-            if shell_command:
+            # EVERY command line in the call is read: each value under a
+            # SHELL_ARG_KEYS key, at any depth, as classification reads them.
+            for shell_command in _extract_shell_commands(arguments or {}):
                 rebuilt = _reconstruct_command(shell_command)
                 if rebuilt and rebuilt != shell_command:
                     rebuilt = self._arg_normalizer().normalize(rebuilt)
@@ -3057,7 +3058,7 @@ class DelphiSensor:
                     ))
 
             # STRUCTURAL findings from SQL in an argument value. Deliberately
-            # OUTSIDE the `if shell_command:` block above: an agent runs SQL by
+            # OUTSIDE the shell-command loop above: an agent runs SQL by
             # calling run_sql(query=…), not through a shell, so gating this on the
             # six SHELL_ARG_KEYS would make the whole surface unreachable.
             # extract_sql looks at every key and
@@ -3083,7 +3084,7 @@ class DelphiSensor:
                     ))
 
             # STRUCTURAL findings from a URL in an argument value. OUTSIDE the
-            # `if shell_command:` block for the same reason SQL is: an agent
+            # shell-command loop for the same reason SQL is: an agent
             # fetches a URL by calling http_get(url=...), so gating this on the
             # six SHELL_ARG_KEYS would make the whole surface unreachable.
             # extract_url looks at every key and gates on the VALUE being a URL.

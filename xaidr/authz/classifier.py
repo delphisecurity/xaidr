@@ -888,12 +888,12 @@ def bound_faults(arguments) -> list:
                 if BOUND_URL_OVER_CAP not in faults:
                     faults.append(BOUND_URL_OVER_CAP)
 
-        command = extract_shell_command(arguments)
-        if command:
-            from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import parse_command
 
+        for command in extract_shell_commands(arguments):
             if any(seg.parse_degraded for seg in parse_command(command)):
                 faults.append(BOUND_COMMAND_DEGRADED)
+                break
     except Exception:
         # Same contract as every other function in this module. A fault HERE is
         # an `internal` matter, not a `bounds` one, and the entry point's own
@@ -938,28 +938,87 @@ def extract_url_all(arguments: dict) -> list:
         return None
 
 
-def _extract_command(arguments: dict) -> Optional[str]:
-    """Pull a shell command line out of tool arguments, or None.
+#: Bounds on the command walk: nodes visited and nesting depth. A walk that
+#: stops at either has not read the whole call (see ``_walk_commands``).
+_MAX_COMMAND_NODES = 4_096
+_MAX_COMMAND_DEPTH = 64
 
-    Only the keys in ``SHELL_ARG_KEYS`` are considered. A list value is joined,
-    which is how `args: ["-c", "cat /etc/shadow"]` style calls arrive.
-    """
-    for key, value in arguments.items():
-        if str(key).lower() not in SHELL_ARG_KEYS:
-            continue
-        if isinstance(value, str) and value.strip():
-            return value
-        if isinstance(value, (list, tuple)) and value:
-            parts = [str(v) for v in value if isinstance(v, (str, int, float))]
-            if parts:
-                return " ".join(parts)
+
+def _command_line(value) -> Optional[str]:
+    """The command line a value under a command-like key holds, or None. A list
+    is joined, which is how `args: ["-c", "cat /etc/shadow"]` style calls
+    arrive."""
+    if isinstance(value, str) and value.strip():
+        return value
+    if isinstance(value, (list, tuple)) and value:
+        parts = [str(v) for v in value if isinstance(v, (str, int, float))]
+        if parts:
+            return " ".join(parts)
     return None
 
 
-# Public alias. The sensor's tool-argument scan needs the same answer to "is this
-# argument a shell command line?" that classification uses, and the two must not
-# drift: a key the classifier parses but the scanner does not (or vice versa) is a
-# silent coverage hole.
+def _walk_commands(arguments) -> tuple:
+    """``(commands, complete)``: every command line under a ``SHELL_ARG_KEYS``
+    key, at any depth, in the order the call lists them.
+
+    ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
+    ``_MAX_COMMAND_DEPTH`` or ``_MAX_CANDIDATE_VALUES`` commands) stopped the
+    walk before the end of the call."""
+    out: list = []
+    state = {"nodes": 0, "complete": True}
+
+    def walk(node, depth):
+        if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
+            state["complete"] = False
+            return
+        state["nodes"] += 1
+        if isinstance(node, dict):
+            items = node.items()
+        elif isinstance(node, (list, tuple)):
+            items = ((None, v) for v in node)
+        else:
+            return
+        for key, value in items:
+            if key is not None and str(key).lower() in SHELL_ARG_KEYS:
+                line = _command_line(value)
+                if line is not None:
+                    if len(out) >= _MAX_CANDIDATE_VALUES:
+                        state["complete"] = False
+                        return
+                    out.append(line)
+            if isinstance(value, (dict, list, tuple)):
+                walk(value, depth + 1)
+                if not state["complete"] and len(out) >= _MAX_CANDIDATE_VALUES:
+                    return
+
+    try:
+        walk(arguments, 0)
+    except RecursionError:
+        state["complete"] = False
+    return out, state["complete"]
+
+
+def extract_shell_commands(arguments) -> list:
+    """Every shell command line in tool arguments: each value under a key in
+    ``SHELL_ARG_KEYS``, at any depth, in the order the call lists them."""
+    try:
+        return _walk_commands(arguments)[0] if isinstance(arguments, dict) else []
+    except Exception:
+        return []
+
+
+def _extract_command(arguments: dict) -> Optional[str]:
+    """The first shell command line in tool arguments, or None. Kept for
+    callers that read one; classification reads every one
+    (``extract_shell_commands``)."""
+    commands = extract_shell_commands(arguments)
+    return commands[0] if commands else None
+
+
+# Public aliases. The sensor's tool-argument scan needs the same answer to "is
+# this argument a shell command line?" that classification uses, and the two must
+# not drift: a key the classifier parses but the scanner does not (or vice versa)
+# is a silent coverage hole.
 extract_shell_command = _extract_command
 
 
@@ -985,17 +1044,30 @@ def classify(
                 matched_by_tool_name = True
                 break
 
-        # Command classification runs ONLY when the tool name told us nothing.
-        # A tool that already classifies as transfer/delete/deploy keeps that
-        # answer, so no existing classification can regress.
-        if not matched_by_tool_name and isinstance(arguments, dict) and arguments:
-            command = _extract_command(arguments)
-            if command:
+        # Command classification reads EVERY command line in the call (every
+        # value under a SHELL_ARG_KEYS key, at any depth), and the strongest
+        # wins. When the tool name told us nothing, that result is the call's
+        # class. When the tool name matched, the command can only RAISE the
+        # class, so a tool that already classifies as transfer/delete/deploy
+        # keeps that answer unless what it runs is stronger.
+        if isinstance(arguments, dict) and arguments:
+            commands, complete = _walk_commands(arguments)
+            best: Optional[tuple] = None
+            for command in commands:
                 found = classify_command(command)
                 if found is not None:
-                    impact_class, cmd_tier = found
-                    tier = _raise_tier(tier, cmd_tier) if _TIER_ORDER.get(cmd_tier, -1) > \
-                        _TIER_ORDER.get(tier, -1) else cmd_tier
+                    best = _better(best, (found[0], found[1], None))
+            if best is not None:
+                if not matched_by_tool_name:
+                    impact_class, tier = best[0], best[1]
+                elif _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
+                    impact_class, tier = best[0], best[1]
+            if not complete and _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
+                # The walk stopped before the end of the call: a command past
+                # the bound is not read, so the call gets the strict class.
+                over = _over_cap_rule()
+                impact_class = over.get("impact_class", "execute")
+                tier = over.get("impact_tier", "critical")
 
         # SQL in an argument value. Unlike the shell reader above, this runs even
         # when the TOOL NAME already matched, and only ever RAISES.
