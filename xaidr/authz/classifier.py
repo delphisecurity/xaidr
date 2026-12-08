@@ -46,9 +46,18 @@ SHELL_ARG_KEYS = ("command", "cmd", "script", "args", "shell", "code")
 # read that also runs code, and the credential read is the sharper fact.
 _CLASS_PRECEDENCE = ("credential_access", "execute", "read", "unknown")
 
-# A parse_degraded segment may contribute a class but may not be the SOLE basis
-# for a critical tier — see command_classifiers.aggregation.degraded_rule.
+# A segment of a non-shell interpreter's payload may contribute a class but may
+# not be the SOLE basis for a critical tier — see
+# command_classifiers.aggregation.degraded_rule.
 _DEGRADED_TIER_CAP = "high"
+
+# Any other segment the parser did not read whole gets this class and a finding:
+# command_classifiers.aggregation.over_cap. These values are used when the
+# ruleset does not carry the entry.
+_OVER_CAP_DEFAULT = {
+    "id": "shell.over_cap", "impact_class": "execute", "impact_tier": "critical",
+    "detect": {"score": 0.9},
+}
 
 
 def _load_ruleset() -> dict:
@@ -324,6 +333,18 @@ def _better(a: Optional[tuple], b: Optional[tuple]) -> Optional[tuple]:
     return b if pb < pa else a          # equal tier+class -> earliest (a) wins
 
 
+def _over_cap_rule() -> dict:
+    agg = (_RULESET.get("command_classifiers") or {}).get("aggregation") or {}
+    entry = agg.get("over_cap")
+    return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
+
+
+def _is_over_cap(seg) -> bool:
+    """A segment the parser did not read whole, and not interpreter source."""
+    return bool(seg.parse_degraded) and "interpreter" not in (
+        getattr(seg, "degraded_reasons", None) or ())
+
+
 def classify_command(command: str) -> Optional[tuple]:
     """Classify a shell command line by its parsed structure.
 
@@ -343,7 +364,13 @@ def classify_command(command: str) -> Optional[tuple]:
 
         best_clean: Optional[tuple] = None      # from non-degraded segments
         best_any: Optional[tuple] = None
+        over = _over_cap_rule()
         for seg in segments:
+            if _is_over_cap(seg):
+                strict = (over.get("impact_class", "execute"),
+                          over.get("impact_tier", "critical"), over.get("id"))
+                best_any = _better(best_any, strict)
+                best_clean = _better(best_clean, strict)
             found = _classify_segment(seg)
             if found is None:
                 continue
@@ -368,7 +395,8 @@ def classify_command(command: str) -> Optional[tuple]:
         if best_any is None:
             return None
 
-        # A degraded segment may name a class but may not alone justify critical.
+        # A non-shell interpreter's payload may name a class but may not alone
+        # justify critical.
         if best_any[1] == "critical" and (
             best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
         ):
@@ -397,9 +425,12 @@ def classify_command_findings(command: str) -> list:
       class also decides whether it enforces. Specific enforcing rules are
       therefore ordered ahead of the general classify-only ones they sit inside
       (``escalate.setuid_bit`` before ``escalate.privileged_wrapper``).
-    * a ``parse_degraded`` segment never produces a finding. Non-shell payloads
-      (Python/Perl source shell-tokenized into pseudo-names) are approximations;
-      they may contribute a CLASS but must not, on their own, block a call.
+    * a segment of a non-shell interpreter's payload never produces a finding.
+      Python/Perl source shell-tokenized into pseudo-names is an approximation;
+      it may contribute a CLASS but must not, on its own, block a call.
+    * any other segment the parser did not read whole produces the
+      ``shell.over_cap`` finding (``command_classifiers.aggregation.over_cap``)
+      and no other: what it did not read may be anything.
 
     Never raises: any fault returns ``[]``, leaving the caller where it was.
     """
@@ -430,6 +461,9 @@ def classify_command_findings(command: str) -> list:
             })
 
         for seg in segments:
+            if _is_over_cap(seg):
+                _emit(_over_cap_rule())
+                continue
             if seg.parse_degraded:
                 continue
             for rule in cc.get("rules") or []:

@@ -230,8 +230,17 @@
         "3. on equal tier and class, the earliest segment wins"
       ],
       "degraded_tier_cap": "high",
-      "degraded_rule": "A segment with parse_degraded=True (notably nested segments from NON-SHELL interpreters, where Python/Perl source is tokenized with shell rules into pseudo-names) MAY contribute a class, but may not be the SOLE basis for a critical tier. If every critical-tier segment is degraded, the tier is capped at high. A non-degraded segment reaching critical is unaffected.",
-      "detection_rule": "A rule carrying a `detect` block also produces a DETECTION finding on the tool-argument path (see xaidr.authz.classifier.classify_command_findings), scoring and blocking like an L1 threat under the impact_class as its category. Rules WITHOUT `detect` classify only: they set impact_class and impact_tier so a policy can require approval, and never block on their own. Each classify-only rule states its reason in `comment`. A parse_degraded segment never produces a detection finding."
+      "degraded_rule": "A segment of a NON-SHELL interpreter's payload (Python/Perl source tokenized with shell rules into pseudo-names; degraded_reasons [\"interpreter\"]) MAY contribute a class, but may not be the SOLE basis for a critical tier. If every critical-tier segment is such a segment, the tier is capped at high. Any other segment the parser did not read whole (an unbalanced quote, or the input, segment, token, heredoc or payload-depth cap) classifies as the over_cap rule below. A non-degraded segment reaching critical is unaffected.",
+      "over_cap": {
+        "id": "shell.over_cap",
+        "impact_class": "execute",
+        "impact_tier": "critical",
+        "comment": "A shell segment the parser did not read whole: an unbalanced quote, or a cap (input, segments, tokens, heredoc, payload_depth) or an encoded payload that does not decode stopped the reading. What it did not read may be anything, so the segment gets a strict class and a finding. A non-shell interpreter's payload keeps the degraded_tier_cap instead. BLOCKS.",
+        "detect": {
+          "score": 0.9
+        }
+      },
+      "detection_rule": "A rule carrying a `detect` block also produces a DETECTION finding on the tool-argument path (see xaidr.authz.classifier.classify_command_findings), scoring and blocking like an L1 threat under the impact_class as its category. Rules WITHOUT `detect` classify only: they set impact_class and impact_tier so a policy can require approval, and never block on their own. Each classify-only rule states its reason in `comment`. A segment of a non-shell interpreter's payload never produces a detection finding; any other degraded segment produces the over_cap finding."
     },
     "combinations": [
       {

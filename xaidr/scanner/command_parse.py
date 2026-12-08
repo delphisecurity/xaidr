@@ -219,6 +219,13 @@ class ParsedCommand:
         parse_degraded: True when tokenization fell back from ``shlex`` to a
             whitespace split (unbalanced quotes), or when a bound was hit. The
             result is still usable, just less precise.
+        degraded_reasons: Why ``parse_degraded`` is set, one name per cause, in
+            the order they were met: ``quote`` (an unbalanced quote),
+            ``input``, ``segments``, ``tokens`` and ``heredoc`` (the caps of
+            the same names), ``payload_depth`` (a payload past
+            ``_MAX_PAYLOAD_DEPTH``), ``encoded`` (an encoded payload that does
+            not decode), and ``interpreter`` (source of a non-shell interpreter
+            read with shell rules). Empty when the segment was read whole.
         nested: True when this segment came from INSIDE an interpreter payload
             (``bash -c '...'``) rather than from the command line directly. Lets
             a rule tell "ran cat" from "ran cat inside bash -c" — the second is
@@ -251,6 +258,7 @@ class ParsedCommand:
     expands: bool = False
     raw: str = ""
     parse_degraded: bool = False
+    degraded_reasons: List[str] = field(default_factory=list)
     nested: bool = False
     parent_name: Optional[str] = None
     depth: int = 0
@@ -384,6 +392,13 @@ def _render_segment(seg: ParsedCommand) -> str:
 
 # --- internals ----------------------------------------------------------------
 
+def _degrade(cmd: ParsedCommand, reason: str) -> None:
+    """Mark ``cmd`` as not read whole, naming why."""
+    cmd.parse_degraded = True
+    if reason not in cmd.degraded_reasons:
+        cmd.degraded_reasons.append(reason)
+
+
 def _parse_impl(
     text: str,
     depth: int = 0,
@@ -399,14 +414,17 @@ def _parse_impl(
         return []
 
     out: List[ParsedCommand] = []
-    for sep, raw_segment, heredocs, split_degraded in _split_segments(text):
+    split = _split_segments(text)
+    for index, (sep, raw_segment, heredocs, split_reason) in enumerate(split):
         if not raw_segment.strip():
             continue
         parsed = _parse_segment(raw_segment)
         if parsed is None:
             continue
-        if truncated or split_degraded:
-            parsed.parse_degraded = True
+        if truncated:
+            _degrade(parsed, "input")
+        if split_reason:
+            _degrade(parsed, split_reason)
         parsed.heredocs = heredocs
         # Decided once, here, and recorded on each body: the expansion below and
         # the impact classifier must agree about whether a body is a program, and
@@ -417,7 +435,7 @@ def _parse_impl(
                 h["is_program"] = is_program
         if any(not h.get("terminated", True) for h in heredocs):
             # A body we could not see the end of is a partial view of the input.
-            parsed.parse_degraded = True
+            _degrade(parsed, "heredoc")
         parsed.separator = sep
         parsed.depth = depth
         parsed.nested = depth > 0
@@ -428,10 +446,11 @@ def _parse_impl(
         # carry both forms (`python -c 'x' <<EOF`), so both are expanded.
         out.extend(_expand_payload(parsed, depth))
         out.extend(_expand_heredoc(parsed, depth))
-        if len(out) >= _MAX_SEGMENTS:
+        more = any(r.strip() for _s, r, _h, _d in split[index + 1:])
+        if len(out) > _MAX_SEGMENTS or (len(out) == _MAX_SEGMENTS and more):
+            # Segments past the cap are not read: the last one kept says so.
             del out[_MAX_SEGMENTS:]
-            if out:
-                out[-1].parse_degraded = True
+            _degrade(out[-1], "segments")
             break
     return out
 
@@ -502,19 +521,19 @@ def _expand_heredoc(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
         if not body.strip():
             continue
         if depth >= _MAX_PAYLOAD_DEPTH:
-            cmd.parse_degraded = True
+            _degrade(cmd, "payload_depth")
             return out
         try:
             inner = _parse_impl(body, depth=depth + 1, parent_name=cmd.name)
         except Exception:
-            cmd.parse_degraded = True
+            _degrade(cmd, "input")
             return out
         if cmd.name not in _SHELL_PAYLOAD_INTERPRETERS:
             # Python/Perl/Ruby/Node source tokenized with shell rules: usable
             # signal, approximate names. Say so rather than presenting it as a
             # clean parse.
             for seg in inner:
-                seg.parse_degraded = True
+                _degrade(seg, "interpreter")
         out.extend(inner)
     return out
 
@@ -538,7 +557,7 @@ def _expand_payload(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
     if depth >= _MAX_PAYLOAD_DEPTH:
         # Stop, and say so: a rule reading this segment must be able to tell
         # that there is unexpanded code inside it.
-        cmd.parse_degraded = True
+        _degrade(cmd, "payload_depth")
         return []
 
     if flag in _ENCODED_FLAGS:
@@ -547,20 +566,20 @@ def _expand_payload(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
             # Not trivially decodable. Do not guess: flag it and leave the
             # payload as the opaque blob it is.
             cmd.expands = True
-            cmd.parse_degraded = True
+            _degrade(cmd, "encoded")
             return []
         payload = decoded
 
     try:
         inner = _parse_impl(payload, depth=depth + 1, parent_name=cmd.name)
     except Exception:
-        cmd.parse_degraded = True
+        _degrade(cmd, "input")
         return []
     if cmd.name not in _SHELL_PAYLOAD_INTERPRETERS:
         # Non-shell source tokenized with shell rules: usable signal, approximate
         # names. Say so rather than presenting it as a clean parse.
         for seg in inner:
-            seg.parse_degraded = True
+            _degrade(seg, "interpreter")
     return inner
 
 
@@ -638,11 +657,12 @@ def _try_b64(value: str) -> Optional[str]:
 def _split_segments(text: str) -> List[tuple]:
     """Split on shell separators, respecting quotes so `;` inside a string stays.
 
-    Returns ``(separator_before, segment, heredocs, degraded)`` tuples; the first
+    Returns ``(separator_before, segment, heredocs, reason)`` tuples; the first
     tuple's separator is ``""``. The separator is carried so a caller can rebuild
     the line exactly as written (see :func:`reconstruct`) instead of guessing at
-    one. ``degraded`` is True when a bound was hit while splitting, and is
-    propagated onto the segment's ``parse_degraded``.
+    one. ``reason`` names the bound hit while splitting that segment
+    (``heredoc`` or ``segments``), or is ``""``, and is propagated onto the
+    segment's ``degraded_reasons``.
 
     Hand-rolled rather than regex: a regex cannot track quote state, and
     splitting inside a quoted argument would invent segments that the shell
@@ -660,11 +680,19 @@ def _split_segments(text: str) -> List[tuple]:
     seg_heredocs: List[dict] = []
     # Set when a bound is hit mid-split, so the segment it belongs to can report
     # a partial view instead of presenting one as complete.
-    seg_degraded = False
+    seg_degraded = ""
+    # Past the segment cap, separators stay in the last segment. `has_text` says
+    # the current segment holds a command; `capped_sep` says a separator past the
+    # cap followed one. A command after that separator is a command not read on
+    # its own, so the segment is degraded with the reason `segments`.
+    has_text = capped_sep = False
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
+        if (capped_sep and seg_degraded != "segments" and not ch.isspace()
+                and not _match_separator(text, i)):
+            seg_degraded = "segments"
         if quote:
             buf.append(ch)
             # A backslash escape inside double quotes consumes the next char.
@@ -678,10 +706,12 @@ def _split_segments(text: str) -> List[tuple]:
             continue
         if ch in ("'", '"'):
             quote = ch
+            has_text = True
             buf.append(ch)
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
+            has_text = True
             buf.append(ch)
             buf.append(text[i + 1])
             i += 2
@@ -715,7 +745,7 @@ def _split_segments(text: str) -> List[tuple]:
                 )
                 overflow = captured >= _MAX_HEREDOCS_PER_SEGMENT
                 if overflow:
-                    seg_degraded = True
+                    seg_degraded = "heredoc"
                 pending_heredocs.append({
                     "delimiter": delim,
                     "quoted": m.group(2) is not None or m.group(3) is not None,
@@ -751,21 +781,31 @@ def _split_segments(text: str) -> List[tuple]:
                 segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
                 buf = []
                 seg_heredocs = []
-                seg_degraded = False
+                seg_degraded = ""
+                has_text = False
                 pending_sep = "\n"
+            elif has_text:
+                capped_sep = True
             continue
         # Stop splitting once the cap is reached: keep the remainder whole
         # rather than dropping it, so a capped parse still sees the tail.
-        if len(segments) < _MAX_SEGMENTS - 1:
-            sep = _match_separator(text, i)
-            if sep:
-                segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
-                buf = []
-                seg_heredocs = []
-                seg_degraded = False
-                pending_sep = sep
-                i += len(sep)
-                continue
+        sep = _match_separator(text, i)
+        if sep and len(segments) < _MAX_SEGMENTS - 1:
+            segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
+            buf = []
+            seg_heredocs = []
+            seg_degraded = ""
+            has_text = False
+            pending_sep = sep
+            i += len(sep)
+            continue
+        if sep and has_text:
+            capped_sep = True
+            buf.append(sep)
+            i += len(sep)
+            continue
+        if not ch.isspace():
+            has_text = True
         buf.append(ch)
         i += 1
     segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
@@ -830,9 +870,11 @@ def _tokenize(segment: str) -> tuple[List[str], bool]:
 
 def _parse_segment(raw: str) -> Optional[ParsedCommand]:
     tokens, degraded = _tokenize(raw)
+    reasons = ["quote"] if degraded else []
     if len(tokens) > _MAX_TOKENS_PER_SEGMENT:
         tokens = tokens[:_MAX_TOKENS_PER_SEGMENT]
         degraded = True
+        reasons.append("tokens")
 
     # shlex can leave a separator glued to a token (`cmd1;`). Strip trailing
     # separator punctuation, then drop tokens that were nothing else.
@@ -845,7 +887,8 @@ def _parse_segment(raw: str) -> Optional[ParsedCommand]:
     if not tokens:
         return None
 
-    cmd = ParsedCommand(raw=raw.strip(), parse_degraded=degraded)
+    cmd = ParsedCommand(raw=raw.strip(), parse_degraded=degraded,
+                        degraded_reasons=reasons)
     cmd.expands = any(_EXPANSION.search(t) for t in tokens)
 
     # 1. Leading VAR=value assignments.
