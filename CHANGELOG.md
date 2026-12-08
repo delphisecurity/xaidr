@@ -5,6 +5,39 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 
 ## Unreleased
 
+- URLs in tool arguments are read with the WHATWG URL algorithm. The new
+  optional extra `pip install 'xaidr[parsers]'` reads them with ada-url, which
+  also maps non-ASCII hosts with UTS #46. Without it the stdlib reader removes
+  tab, CR and LF, reads a backslash as a slash, skips any run of slashes after
+  the scheme, ends the userinfo at the last `@`, percent-decodes the host and
+  reads IPv4 in every WHATWG form. `xaidr.scanner.url_parse.READER` names the
+  reader in use. The basic install still requires nothing.
+- A special-scheme URL the WHATWG algorithm refuses, a host the stdlib reader
+  cannot map without UTS #46, and a URL longer than `MAX_URL_PARSE_CHARS`
+  (64 KiB) are read as `unparsed`, rule `net.unparsed_url` (execute/critical).
+  A URL is read whole up to that length.
+- URL addresses are classed by the IANA IPv4 and IPv6 special-purpose address
+  registries, compared as numbers in canonical form. The new rule
+  `net.metadata_address` matches 100.100.100.200 and fd00:ec2::254 in every
+  spelling. Host rules compare every host any reading of the URL names.
+- A scheme-less address and port, such as `127.0.0.1:8080`, is read as that
+  address and port, as curl reads it. A scheme-less `host:port` is never
+  `unparsed`.
+- The shell parser names why a segment was not read whole, in
+  `ParsedCommand.degraded_reasons`: `quote`, `input`, `segments`, `tokens`,
+  `heredoc`, `payload_depth`, `encoded` or `interpreter`. Such a segment, unless
+  it is a non-shell interpreter's source, classifies as `shell.over_cap`
+  (execute/critical) and returns a `shell.over_cap` finding at 0.9. A non-shell
+  interpreter's payload keeps the `high` cap.
+- A SQL value with a comment longer than the 4,000-character strip window
+  (`sql_parse.COMMENT_WINDOW`) is read whole and also returns the `unparsed`
+  shape (`sql.unparsed_input`).
+- Every command-like argument of a call is read: each value under a
+  `SHELL_ARG_KEYS` key, at any depth, and the strongest result wins
+  (`extract_shell_commands`). The shell stage also runs when the tool name
+  matched a rule, and then can only raise the class. The sensor's tool-argument
+  scan reads every command line too.
+
 - Value origin records: every tool-call event carries `valueOrigin`, where the
   call's destination came from, and value origin never changes an action.
   `Sensor(value_origin=...)` takes `"record"` (the default) or `"off"`.
