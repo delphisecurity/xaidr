@@ -69,9 +69,9 @@ sample is (``tests/fixtures/nano_fp_sample.json``, by identity), which is why
 the false-positive figures below can be regenerated here and the detection
 figures cannot, and why this module states no recovery figure from that
 corpus; see the note above ``NANO_T_OP``. What this repository can
-demonstrate about detection is in the shell corpus: nano recovers 5 of the 21
-``GAP`` entries, taking the catch rate from 167 to 172 of 186, via
-``python scripts/intent_metrics.py --nano``.
+demonstrate about detection is in the shell corpus: measured on xaidr 1.21.0,
+nano recovers 5 of that corpus's 21 ``GAP`` entries, for a catch rate of 172 of
+186 with nano on, via ``python scripts/intent_metrics.py --nano``.
 
 Accepted on CURVE BEHAVIOUR rather than score-parity, which is a deliberate
 departure from the usual quantization-parity gate. Parity presumes we performed

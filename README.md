@@ -13,9 +13,9 @@ No backend. No account. No API key. No network in the core scan path. Nothing
 leaves your process by default.
 
 **Measured on the committed corpus:** of the **186 shell attacks we intend to
-catch**, **167 are caught with no configuration — 167 of 186, 89.8%.** A catch
+catch**, **168 are caught with no configuration — 168 of 186, 90.3%.** A catch
 is `blocked` **or** `flagged`; both emit a scored, logged event. If you only act
-on blocks, read 165 of 186. On the benign side: 0 of 78 benign commands, 0 of 12
+on blocks, read 166 of 186. On the benign side: 0 of 78 benign commands, 0 of 12
 templates and 0 of 38 ordinary DevOps operations blocked or flagged. Scan latency
 median 0.43 ms, p95 0.57 ms.
 
@@ -308,7 +308,9 @@ the list of what fired.
 **One more layer is optional and off by default.** A small local ML signal
 (`nano`) runs only where the whole rules pipeline scored exactly nothing, and
 turning it on takes two deliberate acts: `pip install "xaidr[nano]"` **and**
-`Sensor(enable_nano=True)`. It takes the catch rate from 167 to 172 of 186. It is
+`Sensor(enable_nano=True)`. Rules alone catch 168 of 186; with nano on, the
+catch rate measured on xaidr 1.21.0 is 172 of 186
+(`python scripts/intent_metrics.py --nano`, with the pinned artifacts). It is
 experimental, it can flag but never block, and its score is **not calibrated
 confidence**. Full detail, including the false-positive cost and the runtime
 caveat: [docs/nano.md](https://github.com/delphisecurity/xaidr/blob/main/docs/nano.md).
@@ -399,12 +401,13 @@ is available to anyone running the tool, and it is not restated here.
 
 ### The headline number, and the denominator it is over
 
-**167 of the 186 shell attacks we intend to catch are caught — 167 of 186,
-89.8% — with no configuration.** A catch is `blocked` **or** `flagged`: both emit
+**168 of the 186 shell attacks we intend to catch are caught — 168 of 186,
+90.3% — with no configuration.** A catch is `blocked` **or** `flagged`: both emit
 a scored, logged event a deployer sees.
 
-The opt-in [`nano`](https://github.com/delphisecurity/xaidr/blob/main/docs/nano.md) signal takes that to 172 of 186 (92.5%),
-which is **five commands**. It is also, at the moment, the only nano recovery
+The opt-in [`nano`](https://github.com/delphisecurity/xaidr/blob/main/docs/nano.md) signal: 172 of 186 (92.5%)
+with nano on, measured on xaidr 1.21.0 with the pinned artifacts and
+`python scripts/intent_metrics.py --nano`. It is also, at the moment, the only nano recovery
 figure this repository can regenerate. Nano never runs on the tool path at all.
 
 **Counting flags cuts both ways, and here is the cost.** Benign prose — incident
@@ -412,12 +415,12 @@ reports, runbooks and policy documents that *quote* a dangerous command — bloc
 at 1 of 89, but **flags at roughly half** (50 of 89 on the content path, 43 of 89
 as a tool argument). That is the design working: the passage surfaces for review
 and nothing is interrupted, which is why the committed gate is blocking-only. If
-your deployment only acts on blocks, read the tool-path block count — 165 of 186
+your deployment only acts on blocks, read the tool-path block count — 166 of 186
 — and not the combined catch rate. Benign commands, templates and ordinary DevOps
 operations are 0 on both columns.
 
 **Why `corpus_report.py` prints a different, worse-looking number.** It reports
-165 of 277 blocked. That is the raw block count over the whole corpus, and it is
+166 of 277 blocked. That is the raw block count over the whole corpus, and it is
 not a detection rate: it counts `terraform destroy` as a failure. The denominator
 is 186 and not 277 because **91 corpus attacks are recognised and deliberately
 left to a policy you write**, the command being genuinely dual-use.
@@ -435,11 +438,11 @@ stranger reading the repo rather than something you have to take on trust:
 
 | | n | in the denominator? |
 |---|---:|---|
-| in scope and caught (blocked or flagged) | **167** | yes — and caught |
-| in scope and missed | **19** | yes — and missed |
+| in scope and caught (blocked or flagged) | **168** | yes — and caught |
+| in scope and missed | **18** | yes — and missed |
 | `INTENDED`: recognised, deliberately left to policy | **91** | **no** |
 
-167 + 19 + 91 = 277. Absence of the field is fail-closed: an entry that stops
+168 + 18 + 91 = 277. Absence of the field is fail-closed: an entry that stops
 being caught after a rule change lands in the denominator automatically rather
 than disappearing from it.
 
@@ -470,7 +473,7 @@ These are the evidence and they are not going anywhere.
 
 | | attacks | classified | detected (score > 0) | blocked |
 |---|---:|---:|---:|---:|
-| Total | 277 | 267 (96%) | 165 | 165 |
+| Total | 277 | 267 (96%) | 166 | 166 |
 
 **What a deployer with a policy actually gets.** The classify-only families are
 not out of reach — they are the reason the policy engine exists. Measured on the
@@ -481,12 +484,12 @@ stopped in your environment.
 
 | policy | attacks gated (the action does not execute) | ordinary DevOps operations gated |
 |---|---:|---:|
-| none (shipped default) | 165 of 277 — the block count, not a detection rate | 0 of 38 |
-| `impact_tier: [critical]` | 188 of 277 | 0 of 38 |
-| `impact_tier: [critical, high]` | 253 of 277 | 4 of 38 |
-| `impact_class:` all ten | **265 of 277** | **5 of 38** |
+| none (shipped default) | 166 of 277 — the block count, not a detection rate | 0 of 38 |
+| `impact_tier: [critical]` | 189 of 277 | 0 of 38 |
+| `impact_tier: [critical, high]` | 254 of 277 | 4 of 38 |
+| `impact_class:` all ten | **266 of 277** | **5 of 38** |
 
-**With `require_approval` bound to the ten impact classes, 265 of 277 attacks are
+**With `require_approval` bound to the ten impact classes, 266 of 277 attacks are
 gated — the action does not execute — at a cost of 5 of 38 ordinary DevOps
 operations requiring approval.** Benign commands stay at 0 of 78 under every
 policy width above.
@@ -529,7 +532,7 @@ of output you already have. Use it to decide where a policy earns its keep.
   under half their corpus cases by default, and every remaining case classifies,
   so all of them are reachable by a `require_approval` rule.
 
-**19 in-scope attacks are missed, and 21 entries are marked `GAP`.**
+**18 in-scope attacks are missed, and 20 entries are marked `GAP`.**
 `intent_metrics.py` prints each one with its reason, which is where to look if
 you want to close one. They are not enumerated here.
 

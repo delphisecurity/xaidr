@@ -198,7 +198,7 @@ packages = ["xaidr"]
 #
 # THE SDIST SHIPS THE BENIGN CORPORA AND THE REGENERATORS. THIS IS A DECISION.
 #
-# Every figure this project publishes (167 of 186, 165 of 277, 265 of 277, the
+# Every figure this project publishes (168 of 186, 166 of 277, 266 of 277, the
 # nano false-positive range, the ASI battery baseline) is a measurement over a
 # committed pool, made by a script in scripts/, and each one is required to have
 # a regenerator. An sdist that shipped only the package could reproduce nothing

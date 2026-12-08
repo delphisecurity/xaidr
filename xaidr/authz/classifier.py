@@ -66,8 +66,8 @@ def _load_ruleset() -> dict:
             raw = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         # RECORDED as well as printed: see the note in scanner/l1.py. This is
-        # the costliest of the four assets to lose — emptying it takes the
-        # committed shell-attack block count from 165/277 to 90/277.
+        # the costliest of the four assets to lose: emptying it removes more
+        # committed shell-attack blocks than any other (docs/fail-closed-design.md).
         print(f"[xaidr] Warning: impact-classes.json failed to load ({exc}), using defaults only")
         _record_asset_fault(
             "impact-classes.json",

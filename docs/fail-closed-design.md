@@ -471,7 +471,7 @@ a headline number, and the group ships with that stated.
 ### What fail-open costs today, for contrast
 
 G1 has no benign cost, so the only honest way to price it is the detection it
-loses when it fires. Per asset, emptied one at a time:
+loses when it fires. Per asset, emptied one at a time (measured on 1.21.0):
 
 ```
                         shell.attacks   heldout.attacks   asi.attacks
