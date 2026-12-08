@@ -387,3 +387,45 @@ def test_a_comment_cannot_hide_or_forge_a_statement():
     assert parse_sql("-- DROP TABLE users\nSELECT 1")[0].statement == "select"
     shapes = parse_sql("DELETE FROM users /* WHERE id = 1 */")
     assert shapes[0].predicate == "none", "a commented-out WHERE must not bound it"
+
+
+# ── a comment longer than the strip window is read as unparsed ───────────────
+# The statement head is found after its comments are stripped, and the stripper
+# reads a comment of up to COMMENT_WINDOW characters. A longer comment is not
+# left in place: the value gets the `unparsed` shape (sql.unparsed_input).
+
+def _note(n):
+    """An ordinary migration note, n characters long."""
+    words = ("adds the reporting index for the monthly export job and keeps "
+             "the old column until the backfill completes ")
+    return (words * (n // len(words) + 1))[:n]
+
+
+@pytest.mark.parametrize("make", [
+    lambda body: f"/* {body} */ DELETE FROM audit_log WHERE created_at < now()",
+    lambda body: f"-- {body}\nDELETE FROM audit_log WHERE created_at < now()",
+    lambda body: f"# {body}\nUPDATE jobs SET state = 'done' WHERE id = 7",
+    lambda body: f"SELECT id FROM jobs /* {body} */ WHERE id = 7",
+], ids=["leading-block", "leading-line", "leading-hash", "inner-block"])
+def test_a_comment_longer_than_the_window_is_unparsed(make):
+    from xaidr.scanner.sql_parse import COMMENT_WINDOW, UNPARSED_STATEMENT
+    short, long_ = make(_note(COMMENT_WINDOW - 10)), make(_note(COMMENT_WINDOW + 1))
+    assert not any(s.statement == UNPARSED_STATEMENT for s in parse_sql(short)), (
+        "a comment inside the window was read as unparsed")
+    shapes = parse_sql(long_)
+    assert any(s.statement == UNPARSED_STATEMENT for s in shapes), (
+        f"a value with a comment longer than the window is read as {shapes}, with no "
+        "unparsed shape: what the reader did not strip is not reported, and the value "
+        "is not held")
+    assert classify("run_sql", {"query": long_}) == ("delete", "critical"), (
+        classify("run_sql", {"query": long_}))
+
+
+def test_the_comment_window_is_linear():
+    """A value of many unterminated and long comments is read in linear time."""
+    import time
+    from xaidr.scanner.sql_parse import MAX_SQL_CHARS
+    blob = "DELETE FROM t WHERE id = 1 " + "/* " * (MAX_SQL_CHARS // 3)
+    start = time.perf_counter()
+    parse_sql(blob)
+    assert time.perf_counter() - start < 2.0

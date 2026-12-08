@@ -196,8 +196,14 @@ _ALTER_DROP_RE = re.compile(
 # so that a literal containing the word WHERE, or a commented-out DROP, cannot
 # change the answer. Order matters: block comments first, then line comments,
 # then literals.
-_BLOCK_COMMENT_RE = re.compile(r"/\*.{0,4000}?\*/", re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"(?:--|#)[^\n]{0,4000}")
+#
+# COMMENT_WINDOW bounds the comment the strip regexes read, which keeps them
+# linear. A value with a longer comment is still read: its leading comments are
+# skipped by `_skip_leading_comments`, and `parse_sql` adds the `unparsed` shape
+# for it, so a statement next to a long comment is never left unread.
+COMMENT_WINDOW = 4_000
+_BLOCK_COMMENT_RE = re.compile(r"/\*.{0,%d}?\*/" % COMMENT_WINDOW, re.DOTALL)
+_LINE_COMMENT_RE = re.compile(r"(?:--|#)[^\n]{0,%d}" % COMMENT_WINDOW)
 _DQ_LITERAL_RE = re.compile(r'"[^"\n]{0,4000}"')
 
 
@@ -781,6 +787,43 @@ def _strip_comments(text: str) -> str:
     return text
 
 
+_COMMENT_OPENERS = ("/*", "--", "#")
+
+
+def _skip_leading_comments(text: str) -> str:
+    """``text`` after its leading comments and whitespace, at any length.
+
+    Linear: one pass, nested block comments counted as ``tokenize`` counts
+    them. An unterminated comment runs to the end of the text."""
+    i, n = 0, len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif text.startswith("--", i) or text.startswith("#", i):
+            j = text.find("\n", i)
+            i = n if j == -1 else j + 1
+        else:
+            break
+    return text[i:]
+
+
+def _comment_length(token) -> int:
+    """The length of a comment token's text without its delimiters."""
+    t = token.text
+    if t.startswith("/*"):
+        return len(t) - 2 - (2 if t.endswith("*/") and len(t) >= 4 else 0)
+    return len(t) - (2 if t.startswith("--") else 1)
+
+
 def _statement_head(text: str) -> Optional[tuple]:
     """(verb, remainder) when `text` opens with real SQL grammar, else None.
 
@@ -794,6 +837,10 @@ def _statement_head(text: str) -> Optional[tuple]:
     capped = text[:MAX_SQL_CHARS]
     stripped = _strip_comments(capped).lstrip().lstrip("(").lstrip()
     m = _STATEMENT_RE.match(stripped)
+    if not m and capped.lstrip().startswith(_COMMENT_OPENERS):
+        # A leading comment longer than the strip window: skip it whole.
+        stripped = _skip_leading_comments(capped).lstrip("(").lstrip()
+        m = _STATEMENT_RE.match(stripped)
     if not m:
         return None
     verb = m.group(1).lower()
@@ -850,6 +897,8 @@ def parse_sql(text: str) -> list:
         shapes = []
         tokens = tokenize(text)
         truncated = len(tokens) > _MAX_TOKENS
+        long_comment = any(t.kind == _TOK_COMMENT and _comment_length(t) > COMMENT_WINDOW
+                           for t in tokens)
         statements, over_statements = _split_token_statements(tokens)
         for stmt_tokens in statements:
             body = _skip_cte(stmt_tokens)
@@ -901,6 +950,9 @@ def parse_sql(text: str) -> list:
         if truncated:
             shapes.append(_unparsed_shape(
                 text, f"token stream over _MAX_TOKENS={_MAX_TOKENS}"))
+        if long_comment:
+            shapes.append(_unparsed_shape(
+                text, f"comment over COMMENT_WINDOW={COMMENT_WINDOW}"))
         return shapes
     except Exception:
         # Fail CLOSED on a lexer fault: an unparseable value that begins with a
