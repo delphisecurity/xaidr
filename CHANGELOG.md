@@ -5,6 +5,8 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 
 ## Unreleased
 
+## 1.22.0
+
 - URLs in tool arguments are read with the WHATWG URL algorithm. The new
   optional extra `pip install 'xaidr[parsers]'` reads them with ada-url, which
   also maps non-ASCII hosts with UTS #46. Without it the stdlib reader removes
