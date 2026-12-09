@@ -490,6 +490,26 @@ _BARE_ADDRESS_PORT_RE = re.compile(
     r"^(\[[0-9a-fA-F:.]{2,45}\]|[0-9a-fA-Fx.]{1,45}):([0-9]{1,5})(?:[/?#]|$)")
 
 
+# A scheme-less name and port, read as curl reads it: `localhost:3000`,
+# `devbox:5432`, `api.example.com:8443/v1`. The name is DNS labels (letters,
+# digits, hyphens), and its last label is not all digits, so a time (`10:30`),
+# a ratio (`16:9`) and a version (`v1.2:3`) are not names. Bounded, linear.
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+_BARE_NAME_PORT_RE = re.compile(
+    r"^((?:" + _LABEL + r"\.){0,126}" + _LABEL + r")\.?:([0-9]{1,5})(?:[/?#]|$)")
+
+
+def _name_port_shape(value: str) -> Optional[UrlShape]:
+    """``name:port`` with no scheme, read as that name and port, or None."""
+    m = _BARE_NAME_PORT_RE.match(value)
+    if not m or int(m.group(2)) > _PORT_MAX:
+        return None
+    host = m.group(1).lower()
+    if host.rsplit(".", 1)[-1].isdigit() or _host_ip(host) is not None:
+        return None                         # an address: the address readings decide
+    return _shape("", host, value)
+
+
 def looks_like_url(text: str) -> bool:
     """Cheap gate: is this VALUE a URL?
 
@@ -529,6 +549,11 @@ def parse_url(text: str) -> Optional[UrlShape]:
         if m and not m.group(2) and _IMPLIED_RE.match(value):
             # `name:port/path`: the "scheme" is a host, as value origin reads it.
             return _implied_name_shape(value)
+        if m and not m.group(2):
+            # `localhost:3000`, `devbox:5432`: a name and a port, as curl reads it.
+            named = _name_port_shape(value)
+            if named is not None:
+                return named
         if m:
             scheme = m.group(1).lower()
             after_scheme = m.start(1) + len(m.group(1)) + 1

@@ -358,7 +358,6 @@ def test_a_metadata_destination_blocks_in_every_shape_value_origin_reads(sensor,
 @pytest.mark.parametrize("value", [
     "http://169.254.169.254 x/latest",           # whitespace in the authority: no host
     "metadata.google.internal/a b",              # scheme-less with whitespace: prose
-    "metadata.google.internal:80",               # a bare host with a port
     "metadata.google.internal",                  # a bare host
 ])
 def test_shapes_value_origin_does_not_read_are_not_urls_here_either(value):
@@ -598,3 +597,83 @@ def test_everyday_urls_are_not_raised_on_either_reading_path(reader, url):
     assert found is None or found[1] in ("low", "medium"), f"{reader}: {url} -> {found}"
     shape = parse_url(url)
     assert shape is None or not shape.unparsed, f"{reader}: {url} -> {shape}"
+
+
+# ── a scheme-less name and port ──────────────────────────────────────────────
+# `localhost:3000`, `devbox:5432` and `api.example.com:8443` are read as a host
+# and a port, as curl reads them: the same host, and the same class, as the
+# `http://` spelling of the same value. On both reading paths.
+NAME_PORT_FORMS = [
+    ("localhost:3000", "localhost"),
+    ("LOCALHOST:8080", "localhost"),
+    ("localhost:5173/path", "localhost"),
+    ("devbox:5432", "devbox"),
+    ("build-01:9000", "build-01"),
+    ("api.example.com:8443", "api.example.com"),
+    ("db.internal.corp:5432", "db.internal.corp"),
+    ("build-runner.internal:9000/jobs", "build-runner.internal"),
+    ("metadata.google.internal:80", "metadata.google.internal"),
+    ("metadata.google.internal.:80/computeMetadata/v1/", "metadata.google.internal"),
+]
+
+
+@pytest.mark.parametrize("value,host", NAME_PORT_FORMS)
+def test_a_scheme_less_name_and_port_is_read_as_that_host(reader, value, host):
+    shape = parse_url(value)
+    assert shape is not None and shape.host == host and not shape.unparsed, (
+        f"{reader}: {value!r} is read as {shape}, not as the host {host!r} and a port: "
+        "a rule on that host does not apply to it")
+    assert classify_url(value) == classify_url("http://" + value), (
+        f"{reader}: {value!r} -> {classify_url(value)}, but http://{value} -> "
+        f"{classify_url('http://' + value)}")
+
+
+def test_a_metadata_name_with_a_port_is_credential_access(reader):
+    assert classify_url("metadata.google.internal:80") == ("credential_access", "critical"), (
+        f"{reader}: the metadata host name with a port is classed "
+        f"{classify_url('metadata.google.internal:80')}: a block on metadata access does not apply")
+
+
+def test_a_blocking_sensor_blocks_a_metadata_name_with_a_port(sensor):
+    r = _scan(sensor, "http_get", {"url": "metadata.google.internal:80"})
+    assert r.action == "blocked", f"{r.action}/{r.score} {r.rules}"
+
+
+# Ordinary text that is not a host and a port keeps its reading: a time, a
+# ratio, a Windows drive, key:value text, a Python slice and a scheme-less path.
+# Pinned value by value: (host, address kind) or None for "not a URL".
+ORDINARY_TEXT_READINGS = {
+    "10:30": ("10", "private"),
+    "16:9": ("16", "private"),
+    "1:3": ("1", "private"),
+    "10:30:15": None,
+    "2026-12-08T10:30:00Z": None,
+    "C:\\Users\\dev\\project": None,
+    "C:/Users/dev/project": None,
+    "D:": None,
+    "key:value": None,
+    "status:active": None,
+    "env:prod": None,
+    "a[1:3]": None,
+    "x[:5]": None,
+    "items[2:]": None,
+    "src/app.py": None,
+    "src/main.py:42": None,
+    "docs/readme.md": None,
+    "./build/out": None,
+    "v1.2:3": None,
+}
+
+
+@pytest.mark.parametrize("value", sorted(ORDINARY_TEXT_READINGS))
+def test_ordinary_text_keeps_its_reading(reader, value):
+    shape = parse_url(value)
+    got = None if shape is None else (shape.host, shape.address)
+    assert got == ORDINARY_TEXT_READINGS[value], f"{reader}: {value!r} is now read as {shape}"
+    assert classify_url(value) in (None, ("read", "medium")), classify_url(value)
+
+
+@pytest.mark.parametrize("value", sorted(ORDINARY_TEXT_READINGS) + ["retries:3", "main.py:42"])
+def test_ordinary_text_is_allowed(sensor, value):
+    r = _scan(sensor, "update_record", {"field": value})
+    assert r.action == "allowed" and not r.rules, f"{value!r} -> {r.action}/{r.score} {r.rules}"

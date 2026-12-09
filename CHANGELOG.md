@@ -20,9 +20,11 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   registries, compared as numbers in canonical form. The new rule
   `net.metadata_address` matches 100.100.100.200 and fd00:ec2::254 in every
   spelling. Host rules compare every host any reading of the URL names.
-- A scheme-less address and port, such as `127.0.0.1:8080`, is read as that
-  address and port, as curl reads it. A scheme-less `host:port` is never
-  `unparsed`.
+- A scheme-less host and port is read as that host and port, as curl reads it:
+  an address (`127.0.0.1:8080`) or a name (`localhost:3000`, `devbox:5432`,
+  `api.example.com:8443`), with the class of the same value written with
+  `http://`. It is never `unparsed`. A time, a ratio, a Windows drive,
+  key:value text, a slice and a scheme-less path keep their reading.
 - The shell parser names why a segment was not read whole, in
   `ParsedCommand.degraded_reasons`: `quote`, `input`, `segments`, `tokens`,
   `heredoc`, `payload_depth`, `encoded` or `interpreter`. Such a segment, unless

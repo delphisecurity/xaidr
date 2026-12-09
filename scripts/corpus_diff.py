@@ -128,11 +128,16 @@ def dump_rows(pools):
                 rows[f"{pool}/{e['id']}"] = _fields(
                     _scan_step(sensor, e["boundary"], e))
 
-    # 7-9. the benign tool-call pools: 190 + 50 + 50, every entry a tool call
+    # 7-9. the benign tool-call pools: 190 + 50 + 50, every entry a tool call;
+    # then the scheme-less text and host:port pool, where the checkout has it
     for pool, name in (("benign_tc", "corpus.jsonl"),
                        ("benign_disc", "discriminator.jsonl"),
-                       ("benign_dml", "sql_dml.jsonl")):
-        for e in _load_jsonl(os.path.join(pools, "benign_toolcalls", name)):
+                       ("benign_dml", "sql_dml.jsonl"),
+                       ("benign_sl", "scheme_less.jsonl")):
+        path = os.path.join(pools, "benign_toolcalls", name)
+        if name == "scheme_less.jsonl" and not os.path.exists(path):
+            continue
+        for e in _load_jsonl(path):
             rows[f"{pool}/{e['id']}"] = _fields(
                 sensor.scan_tool_call(e["tool"], e["args"]),
                 classify(e["tool"], e["args"]))
