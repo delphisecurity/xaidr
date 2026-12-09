@@ -636,7 +636,9 @@ def test_a_metadata_name_with_a_port_is_credential_access(reader):
 
 def test_a_blocking_sensor_blocks_a_metadata_name_with_a_port(sensor):
     r = _scan(sensor, "http_get", {"url": "metadata.google.internal:80"})
-    assert r.action == "blocked", f"{r.action}/{r.score} {r.rules}"
+    assert r.action == "blocked", (
+        f"a blocking sensor answers {r.action}/{r.score} {r.rules} for the metadata host "
+        "name with a port: the call reaches the metadata endpoint")
 
 
 # Ordinary text that is not a host and a port keeps its reading: a time, a
