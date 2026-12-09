@@ -522,6 +522,10 @@ def looks_like_url(text: str) -> bool:
     return parse_url(text) is not None
 
 
+#: The ``unparsed`` reason on a shape returned because the reader raised.
+READER_RAISED = "reader_raised"
+
+
 def parse_url(text: str) -> Optional[UrlShape]:
     """Return a UrlShape, or None when the value is not a URL. Never raises."""
     try:
@@ -639,4 +643,16 @@ def parse_url(text: str) -> Optional[UrlShape]:
             return None
         return _shape("", host, value, ips=[ip])
     except Exception:
-        return None
+        # A reader fault is not "not a URL": a value that opens with a scheme or
+        # an authority is a URL this reader did not read, with the reason
+        # READER_RAISED. If even that check faults, it is reported the same way.
+        try:
+            v = text.strip()
+            m = _SCHEME_RE.match(v)
+            if not (m or _BARE_AUTHORITY_RE.match(v[:64])):
+                return None
+            scheme = m.group(1).lower() if m else ""
+        except Exception:
+            scheme = ""
+        return UrlShape(scheme=scheme, host="", address=None, raw=str(text),
+                        hosts=(), ips=(), unparsed=READER_RAISED)

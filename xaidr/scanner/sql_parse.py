@@ -82,6 +82,16 @@ MAX_STATEMENTS = 32
 UNPARSED_STATEMENT = "unparsed"
 
 
+#: The reason on an ``unparsed`` shape returned because the reader raised.
+READER_RAISED = "reader_raised"
+
+
+def reader_raised(shape) -> bool:
+    """True for the ``unparsed`` shape ``parse_sql`` returns when it raised."""
+    return (getattr(shape, "statement", None) == UNPARSED_STATEMENT
+            and str(getattr(shape, "raw", "")).startswith(f"[{READER_RAISED}]"))
+
+
 def _unparsed_shape(text, reason: str):
     """The fail-closed shape for input a bound stopped us from reading."""
     return SqlShape(
@@ -955,15 +965,14 @@ def parse_sql(text: str) -> list:
                 text, f"comment over COMMENT_WINDOW={COMMENT_WINDOW}"))
         return shapes
     except Exception:
-        # Fail CLOSED on a lexer fault: an unparseable value that begins with a
-        # SQL verb is reported as an unknown-predicate statement of that verb,
-        # not as "not SQL". Returning [] here is what would let a crafted value
-        # vanish from the structural path entirely.
+        # A lexer fault on a value that begins with a SQL verb is a statement
+        # this reader did not read: `unparsed`, with the reason READER_RAISED,
+        # never "not SQL". If even the verb check faults, the value is reported
+        # the same way.
         try:
             head = _statement_head(text if isinstance(text, str) else "")
-            if head is not None:
-                return [SqlShape(statement=head[0], object_kind=None, object=None,
-                                 predicate="unknown", raw=str(text)[:MAX_SQL_CHARS])]
         except Exception:
-            pass
-        return []
+            head = True
+        if head is None:
+            return []
+        return [_unparsed_shape(text, READER_RAISED)]

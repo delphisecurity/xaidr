@@ -266,6 +266,12 @@ class ParsedCommand:
     heredocs: List[Dict[str, Any]] = field(default_factory=list)
 
 
+#: The ``degraded_reasons`` entry of a segment returned because the parser
+#: raised while reading the line.
+READER_RAISED = "reader_raised"
+_UNREAD_RAW_CHARS = 200
+
+
 def parse_command(text: str) -> List[ParsedCommand]:
     """Parse a shell command line into structured segments.
 
@@ -292,10 +298,14 @@ def parse_command(text: str) -> List[ParsedCommand]:
     try:
         return _parse_impl(text)
     except Exception:
-        # Absolute backstop. A parser bug must never propagate into a scan; an
-        # empty parse degrades the rule to "no structure available", which is
-        # the same position the caller was in before this module existed.
-        return []
+        # Absolute backstop. A parser fault must never propagate into a scan,
+        # and must not read as "no command" either: the line is returned as one
+        # segment the parser did not read, with the reason READER_RAISED, so the
+        # classifier gives it the strict class it gives any unread segment.
+        if not isinstance(text, str) or not text.strip():
+            return []
+        return [ParsedCommand(raw=text[:_UNREAD_RAW_CHARS], parse_degraded=True,
+                              degraded_reasons=[READER_RAISED])]
 
 
 def reconstruct(text: str) -> str:

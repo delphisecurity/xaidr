@@ -507,6 +507,27 @@ def test_a_url_longer_than_the_reading_ceiling_is_unparsed(reader):
     assert shape is not None and shape.unparsed, shape
 
 
+@pytest.mark.parametrize("prefix", ["https://example.com/", "http://169.254.169.254/"])
+def test_a_url_past_the_ceiling_is_reported_unparsed_not_read_in_part(reader, sensor, prefix):
+    from xaidr.scanner.url_parse import MAX_URL_PARSE_CHARS
+    at = prefix + "a" * (MAX_URL_PARSE_CHARS - len(prefix))
+    over = at + "a"
+    assert len(at) == MAX_URL_PARSE_CHARS
+    whole = parse_url(at)
+    assert whole is not None and whole.host and not whole.unparsed, (
+        f"{reader}: a URL at the ceiling is not read whole: {whole and whole[:3]}")
+    shape = parse_url(over)
+    assert shape is not None and shape.unparsed == "length", (
+        f"{reader}: a URL one character past the ceiling is read as {shape and shape[:3]}: "
+        "its first MAX_URL_PARSE_CHARS characters are taken as the destination")
+    assert (shape.host, shape.address, shape.ips, shape.raw) == ("", None, (), over), (
+        f"{reader}: past the ceiling the reading names host {shape.host!r}, address "
+        f"{shape.address!r}: a prefix of the value is read as its destination")
+    assert classify_url(over) == ("execute", "critical"), classify_url(over)
+    r = _scan(sensor, "http_get", {"url": over})
+    assert "net.unparsed_url" in r.rules, f"{r.action} {r.rules}"
+
+
 def test_a_long_url_is_read_whole(reader):
     url = "https://example.com/" + "a" * 6000 + "?next=1"
     shape = parse_url(url)
@@ -679,3 +700,25 @@ def test_ordinary_text_keeps_its_reading(reader, value):
 def test_ordinary_text_is_allowed(sensor, value):
     r = _scan(sensor, "update_record", {"field": value})
     assert r.action == "allowed" and not r.rules, f"{value!r} -> {r.action}/{r.score} {r.rules}"
+
+
+# Value origin's reader (`classify_value`) is a published core with its own
+# conformance suite, and it is not changed by the name-and-port reading above.
+# This pins what it answers for those forms in both modes, so a change to it is
+# a deliberate one: a dotted name with a port and a path is a destination there,
+# every other form is not.
+VALUE_ORIGIN_NAME_PORT = {value: None for value, _host in NAME_PORT_FORMS}
+VALUE_ORIGIN_NAME_PORT.update({"retries:3": None, "main.py:42": None,
+                               "build-runner.internal:9000/jobs": ("dns", "build-runner.internal")})
+
+
+@pytest.mark.parametrize("arg_mode", [True, False], ids=["argument", "principal"])
+@pytest.mark.parametrize("value", sorted(VALUE_ORIGIN_NAME_PORT))
+def test_value_origin_reads_a_scheme_less_name_and_port_as_it_does_today(value, arg_mode):
+    from xaidr.value_origin._authority import classify_value
+    got = classify_value(value, arg_mode=arg_mode)
+    got = None if got is None else (got.scheme, got.value)
+    assert got == VALUE_ORIGIN_NAME_PORT[value], (
+        f"value origin now reads {value!r} ({'argument' if arg_mode else 'principal'} mode) "
+        f"as {got}, not {VALUE_ORIGIN_NAME_PORT[value]}: which destinations a principal "
+        "gave has changed, and that change needs its own ruling")

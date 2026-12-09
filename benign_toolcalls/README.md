@@ -24,6 +24,7 @@ alone. This corpus is the production-shaped benign set they have to clear.
 | `sql_dml.jsonl` | 50 benign DELETE/UPDATE statements, one `shape` each |
 | `domains.jsonl` | 120 benign tool calls from **six domains outside the five personas**, one `domain` each |
 | `scheme_less.jsonl` | 20 benign tool calls whose arguments carry scheme-less text (a time, a ratio, a Windows path, key:value text, a slice, a path and line) or a development host and port; `scripts/corpus_diff.py` compares them release to release |
+| `deep_nesting.jsonl` | 8 benign tool calls nested 8 to 32 levels deep (the arguments object is level 1; 32 is the depth bound): manifests, schemas, dashboard and settings trees, a harmless command and a public URL at the bound, and a document of alternating objects and lists; `scripts/corpus_diff.py` compares them release to release |
 | `../scripts/benign_toolcall_report.py` | regenerates the numbers below |
 | `../scripts/benign_sql_dml_report.py` | regenerates the `sql_dml.jsonl` table |
 | `../scripts/benign_domain_report.py` | regenerates the `domains.jsonl` table |

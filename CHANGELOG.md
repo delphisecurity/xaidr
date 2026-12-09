@@ -45,6 +45,17 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   from and the rule that gave it, in the order the call lists them, with no
   duplicates. A reader that raises is reported as not read, with the strict
   class. `classify()` is unchanged.
+- A tool call nested deeper than 32 levels (`MAX_ARGUMENT_DEPTH`; the arguments
+  object is level 1) is not read. `classify()` gives it the strict class,
+  `execute`/`critical`; `classify_call_reading()` names the reason
+  `arguments.too_deep`; and `scan_tool_call` blocks it (in monitor mode, flags
+  it) before any reader walks it. The check is iterative, so the answer is the
+  same on every Python version. The command walk reads to the same depth.
+- A reader that raises reports the value as not read, with its strict class and
+  a named finding: `shell.reader_raised`, `sql.reader_raised`,
+  `net.reader_raised`, and `arguments.reader_raised` for the whole call.
+  `classify()` answers an internal error with the strict class, and a fault
+  raised inside a reader blocks the tool call (in monitor mode, flags it).
 
 - Value origin records: every tool-call event carries `valueOrigin`, where the
   call's destination came from, and value origin never changes an action.
