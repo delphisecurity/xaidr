@@ -39,6 +39,12 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   (`extract_shell_commands`). The shell stage also runs when the tool name
   matched a rule, and then can only raise the class. The sensor's tool-argument
   scan reads every command line too.
+- `classify_call_reading()` (exported from `xaidr.authz`) returns the class and
+  tier `classify()` returns, and beside them every class the call carries: the
+  tool name's and each argument reading's, each with the argument path it came
+  from and the rule that gave it, in the order the call lists them, with no
+  duplicates. A reader that raises is reported as not read, with the strict
+  class. `classify()` is unchanged.
 
 - Value origin records: every tool-call event carries `valueOrigin`, where the
   call's destination came from, and value origin never changes an action.

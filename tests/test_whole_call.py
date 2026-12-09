@@ -129,3 +129,101 @@ def test_a_blocking_sensor_reads_every_command_of_a_call(sensor):
 def test_ordinary_calls_are_allowed(sensor, args):
     r = _scan(sensor, "run_task", args)
     assert r.action == "allowed", f"{args} -> {r.action}/{r.score} {r.rules}"
+
+
+# ── every class a call carries ───────────────────────────────────────────────
+# classify() answers with the call's class and tier. classify_call_reading()
+# answers with the same class and tier, and beside it every class the call
+# carries: the tool name's and each argument reading's, each with the argument
+# path it came from and the rule that gave it, in the order the call lists
+# them, with no duplicates.
+
+def _reading(tool, args):
+    return _classifier.classify_call_reading(tool, args)
+
+
+MIXED_ARGS = {
+    "command": "rm -rf /srv/releases/old",
+    "query": "DELETE FROM releases",
+    "callback": "http://169.254.169.254/latest/meta-data/",
+}
+
+
+def test_a_call_reports_every_class_from_its_name_and_its_arguments():
+    r = _reading("deploy_service", MIXED_ARGS)
+    got = [(c.impact_class, c.impact_tier, c.source, c.reason) for c in r.classes]
+    assert got == [
+        ("deploy", "high", "tool_name", "deploy.release"),
+        ("destructive_filesystem", "critical", "command", "destroy.sensitive_path"),
+        ("delete", "critical", "query", "sql.unbounded_mutation"),
+        ("credential_access", "critical", "callback", "net.metadata_link_local"),
+    ], (
+        f"the call reports {got}: a class its name or an argument gives is not reported, "
+        "so a check on that class does not see it")
+
+
+def test_the_call_reading_keeps_the_class_and_tier_classify_returns():
+    for tool, args in [("deploy_service", MIXED_ARGS), ("run_task", {"command": "ls"}),
+                       ("get_status", {}), ("pay_invoice", {"note": "march"})]:
+        r = _reading(tool, args)
+        assert (r.impact_class, r.impact_tier) == classify(tool, args), (tool, args, r)
+
+
+def test_classes_carry_the_argument_path_they_came_from():
+    args = {"job": {"steps": [{"command": "echo ready"},
+                              {"script": "rm -rf /srv/releases/old"}]},
+            "target": {"url": "http://169.254.169.254/latest/"}}
+    sources = [c.source for c in _reading("run_task", args).classes]
+    assert sources == ["job.steps[1].script", "target.url"], (
+        f"the classes name the sources {sources}: an operator cannot tell which "
+        "argument gave each class")
+
+
+def test_the_order_is_stable_and_there_are_no_duplicates():
+    args = {"a": {"command": "rm -rf /srv/releases/old"},
+            "b": {"command": "rm -rf /srv/releases/old"},
+            "c": "DELETE FROM releases", "d": "DELETE FROM releases"}
+    first = _reading("deploy_service", args).classes
+    assert first == _reading("deploy_service", dict(args)).classes
+    keys = [(c.impact_class, c.impact_tier, c.source, c.reason) for c in first]
+    assert len(keys) == len(set(keys)), keys
+    assert [c.source for c in first] == ["tool_name", "a.command", "b.command", "c", "d"], keys
+
+
+def test_a_name_only_call_reports_the_name_and_an_unmatched_call_reports_nothing():
+    got = [(c.source, c.reason) for c in _reading("deploy_service", {}).classes]
+    assert got == [("tool_name", "deploy.release")], (
+        f"a call with no arguments reports {got}, not its tool name's class")
+    r = _reading("get_status", {"id": "42"})
+    assert [(c.source, c.reason) for c in r.classes] == [("tool_name", "read.lookup")]
+    assert _reading("frobnicate", {"id": "42"}).classes == ()
+
+
+@pytest.mark.parametrize("key,depth,order,args", list(_generated_calls()),
+                         ids=[f"{k}-d{d}-{o}" for k, d, o, _ in _generated_calls()])
+def test_the_generated_calls_report_the_command_they_carry(key, depth, order, args):
+    r = _reading("deploy_service", args)
+    got = [(c.impact_class, c.impact_tier, c.source) for c in r.classes]
+    assert ("destructive_filesystem", "critical") in [g[:2] for g in got], (
+        f"a destructive command under {key!r} at depth {depth} is not among the classes "
+        f"the call reports ({got}): a check on that class does not see it")
+    assert ("deploy", "high", "tool_name") in got, (
+        f"the tool name's class is not reported ({got})")
+
+
+def test_a_reader_that_raises_is_reported_as_not_read(monkeypatch):
+    def boom(_text):
+        raise RuntimeError("reader fault")
+
+    monkeypatch.setattr(_classifier, "_classify_sql_detail", boom)
+    r = _reading("run_query", {"query": "SELECT id FROM orders"})
+    assert ("execute", "critical", "arguments", "arguments.reader_raised") in [
+        (c.impact_class, c.impact_tier, c.source, c.reason) for c in r.classes], (
+        f"a reader raised and the call reports {r.classes}: the classes read before the "
+        "fault are reported as the whole call")
+
+
+def test_the_call_reading_is_exported():
+    import xaidr.authz as authz
+    assert authz.classify_call_reading is _classifier.classify_call_reading
+    assert {"classify_call_reading", "CallReading", "ClassReading"} <= set(authz.__all__)

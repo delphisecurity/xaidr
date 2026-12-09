@@ -12,7 +12,7 @@ import fnmatch
 import json
 import os
 import re
-from typing import Optional
+from typing import NamedTuple, Optional
 from ..failclosed import record_asset_fault as _record_asset_fault
 
 _RULES_PATH = os.path.join(
@@ -348,7 +348,16 @@ def _is_over_cap(seg) -> bool:
 def classify_command(command: str) -> Optional[tuple]:
     """Classify a shell command line by its parsed structure.
 
-    Returns ``(impact_class, impact_tier)`` or ``None`` when no command rule
+    Returns ``(impact_class, impact_tier)``; ``_classify_command_detail`` adds
+    the rule id."""
+    found = _classify_command_detail(command)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_command_detail(command: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for a shell command line.
+
+    Returns ``(impact_class, impact_tier, rule_id)`` or ``None`` when no command rule
     matched. Every segment is classified — including nested segments expanded
     from ``-c`` payloads — and the strongest finding wins.
 
@@ -400,8 +409,8 @@ def classify_command(command: str) -> Optional[tuple]:
         if best_any[1] == "critical" and (
             best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
         ):
-            return (best_any[0], _DEGRADED_TIER_CAP)
-        return (best_any[0], best_any[1])
+            return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
+        return (best_any[0], best_any[1], best_any[2])
     except Exception:
         return None
 
@@ -538,6 +547,12 @@ def classify_sql(text: str) -> Optional[tuple]:
 
     Never raises.
     """
+    found = _classify_sql_detail(text)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_sql_detail(text: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for ``classify_sql``. Never raises."""
     try:
         from ..scanner.sql_parse import parse_sql
 
@@ -546,7 +561,7 @@ def classify_sql(text: str) -> Optional[tuple]:
             found = _classify_sql_statement(shape)
             if found is not None:
                 best = _better(best, found)
-        return (best[0], best[1]) if best else None
+        return best
     except Exception:
         return None
 
@@ -774,14 +789,19 @@ def classify_url(text: str) -> Optional[tuple]:
     Returns ``(impact_class, impact_tier)`` or ``None`` when the value is not a
     URL or no rule matched. Never raises.
     """
+    found = _classify_url_detail(text)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_url_detail(text: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for ``classify_url``. Never raises."""
     try:
         from ..scanner.url_parse import parse_url
 
         shape = parse_url(text)
         if shape is None:
             return None
-        found = _classify_url_shape(shape)
-        return (found[0], found[1]) if found else None
+        return _classify_url_shape(shape)
     except Exception:
         return None
 
@@ -958,8 +978,9 @@ def _command_line(value) -> Optional[str]:
 
 
 def _walk_commands(arguments) -> tuple:
-    """``(commands, complete)``: every command line under a ``SHELL_ARG_KEYS``
-    key, at any depth, in the order the call lists them.
+    """``(commands, complete)``: every ``(path, command line)`` under a
+    ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them. The
+    path is spelled as ``_walk_values`` spells it (``job.steps[1].script``).
 
     ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
     ``_MAX_COMMAND_DEPTH`` or ``_MAX_CANDIDATE_VALUES`` commands) stopped the
@@ -967,32 +988,32 @@ def _walk_commands(arguments) -> tuple:
     out: list = []
     state = {"nodes": 0, "complete": True}
 
-    def walk(node, depth):
+    def walk(node, depth, path):
         if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
             state["complete"] = False
             return
         state["nodes"] += 1
         if isinstance(node, dict):
-            items = node.items()
+            items = ((k, v, f"{path}.{k}" if path else str(k)) for k, v in node.items())
         elif isinstance(node, (list, tuple)):
-            items = ((None, v) for v in node)
+            items = ((None, v, f"{path}[{i}]") for i, v in enumerate(node))
         else:
             return
-        for key, value in items:
+        for key, value, here in items:
             if key is not None and str(key).lower() in SHELL_ARG_KEYS:
                 line = _command_line(value)
                 if line is not None:
                     if len(out) >= _MAX_CANDIDATE_VALUES:
                         state["complete"] = False
                         return
-                    out.append(line)
+                    out.append((here, line))
             if isinstance(value, (dict, list, tuple)):
-                walk(value, depth + 1)
+                walk(value, depth + 1, here)
                 if not state["complete"] and len(out) >= _MAX_CANDIDATE_VALUES:
                     return
 
     try:
-        walk(arguments, 0)
+        walk(arguments, 0, "")
     except RecursionError:
         state["complete"] = False
     return out, state["complete"]
@@ -1002,7 +1023,8 @@ def extract_shell_commands(arguments) -> list:
     """Every shell command line in tool arguments: each value under a key in
     ``SHELL_ARG_KEYS``, at any depth, in the order the call lists them."""
     try:
-        return _walk_commands(arguments)[0] if isinstance(arguments, dict) else []
+        return ([line for _path, line in _walk_commands(arguments)[0]]
+                if isinstance(arguments, dict) else [])
     except Exception:
         return []
 
@@ -1053,7 +1075,7 @@ def classify(
         if isinstance(arguments, dict) and arguments:
             commands, complete = _walk_commands(arguments)
             best: Optional[tuple] = None
-            for command in commands:
+            for _path, command in commands:
                 found = classify_command(command)
                 if found is not None:
                     best = _better(best, (found[0], found[1], None))
@@ -1130,3 +1152,85 @@ def classify(
         return (impact_class, tier)
     except Exception:
         return ("unknown", "medium")
+
+
+class ClassReading(NamedTuple):
+    """One class a call carries, and where it came from."""
+
+    impact_class: str
+    impact_tier: str
+    source: str     # "tool_name", "arguments", or the argument path (``job.steps[1].script``)
+    reason: str     # the rule id that gave the class, or why the call was not read whole
+
+
+class CallReading(NamedTuple):
+    """``classify()``'s class and tier, and every class the call carries."""
+
+    impact_class: str
+    impact_tier: str
+    classes: tuple  # of ClassReading, in the order the call lists them
+
+
+#: Reasons for a class that comes from the walk, not from one value.
+COMMANDS_NOT_READ_WHOLE = "arguments.commands_not_read_whole"
+VALUES_NOT_READ_WHOLE = "arguments.values_not_read_whole"
+READER_RAISED = "arguments.reader_raised"
+
+
+def classify_call_reading(
+    tool_name: str,
+    arguments: Optional[dict] = None,
+    mcp_server: Optional[str] = None,
+) -> CallReading:
+    """Classify a tool call and report every class it carries.
+
+    ``impact_class`` and ``impact_tier`` are exactly what ``classify()`` returns.
+    ``classes`` holds every class the call carries: the tool name's (source
+    ``"tool_name"``, reason the name rule's id), then each argument reading's
+    (source the argument path, reason the command, SQL or URL rule's id): the
+    command lines, then the SQL values, then the URLs, each in the order the
+    call lists them, with no duplicates. A walk that stopped at its bound adds
+    the class ``classify()`` gives it, with source ``"arguments"``.
+
+    An argument escalation (``argument_escalations``) can raise the call's tier
+    above every class listed; it names no class of its own.
+    """
+    impact_class, impact_tier = classify(tool_name, arguments, mcp_server)
+    out: list = []
+    try:
+        for rule in _RULESET.get("rules") or []:
+            if _rule_matches(rule, tool_name or "", mcp_server):
+                out.append(ClassReading(rule.get("impact_class", "unknown"),
+                                        rule.get("impact_tier", "medium"),
+                                        "tool_name", str(rule.get("id"))))
+                break
+        if isinstance(arguments, dict) and arguments:
+            commands, complete = _walk_commands(arguments)
+            for path, command in commands:
+                found = _classify_command_detail(command)
+                if found is not None:
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            if not complete:
+                over = _over_cap_rule()
+                out.append(ClassReading(over.get("impact_class", "execute"),
+                                        over.get("impact_tier", "critical"),
+                                        "arguments", COMMANDS_NOT_READ_WHOLE))
+            for path, statement in extract_sql_all(arguments):
+                found = _classify_sql_detail(statement)
+                if found is not None:
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            for path, url_value in extract_url_all(arguments):
+                found = _classify_url_detail(url_value)
+                if found is not None:
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            if _walk_was_truncated(arguments):
+                out.append(ClassReading("delete", "critical", "arguments",
+                                        VALUES_NOT_READ_WHOLE))
+    except Exception:
+        # A reader that raised did not read the call: say so, with the strict
+        # class, instead of returning the classes read so far as the whole call.
+        over = _over_cap_rule()
+        out.append(ClassReading(over.get("impact_class", "execute"),
+                                over.get("impact_tier", "critical"),
+                                "arguments", READER_RAISED))
+    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)))
