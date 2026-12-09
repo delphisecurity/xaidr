@@ -186,8 +186,11 @@ def test_the_order_is_stable_and_there_are_no_duplicates():
     first = _reading("deploy_service", args).classes
     assert first == _reading("deploy_service", dict(args)).classes
     keys = [(c.impact_class, c.impact_tier, c.source, c.reason) for c in first]
-    assert len(keys) == len(set(keys)), keys
-    assert [c.source for c in first] == ["tool_name", "a.command", "b.command", "c", "d"], keys
+    assert len(keys) == len(set(keys)), f"the call reports a class twice: {keys}"
+    sources = [c.source for c in first]
+    assert sources == ["tool_name", "a.command", "b.command", "c", "d"], (
+        f"the call reports its classes from {sources}: the same command or statement "
+        "under another argument is not reported, or the order is not the call's")
 
 
 def test_a_name_only_call_reports_the_name_and_an_unmatched_call_reports_nothing():
