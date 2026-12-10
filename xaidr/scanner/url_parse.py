@@ -93,6 +93,7 @@ from urllib.parse import unquote_to_bytes, urlsplit
 
 from ..value_origin._authority import (
     _IMPLIED_RE, _SPECIAL_RE, ParseFailure, _host_authority, _whatwg, classify_value)
+from ..value_origin._idna import to_ascii as _to_ascii
 
 try:                                        # the optional `parsers` extra
     import ada_url as _ADA
@@ -374,12 +375,15 @@ def _whatwg_ipv4(host: str) -> ipaddress.IPv4Address:
     return ipaddress.IPv4Address(value)
 
 
-def _stdlib_special_host(value: str, after_scheme: int):
-    """The WHATWG host of a special-scheme URL, read with the stdlib.
+#: A bracketed IPvFuture literal (RFC 3986): `v`, a hex version, a dot, and one
+#: or more unreserved, sub-delim or colon characters.
+_IPVFUTURE_RE = re.compile(r"\[v[0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+\]\Z", re.IGNORECASE)
 
-    Returns an ``ipaddress`` address or a lowercased ASCII name. Raises
-    ``_Refused`` where the WHATWG algorithm refuses the URL, and where the host
-    needs UTS #46 (any non-ASCII character, or an A-label to validate)."""
+
+def _authority_host(value: str, after_scheme: int) -> str:
+    """The host and port of a special-scheme URL's authority, as WHATWG cuts
+    it: after any slashes, up to the first `/`, `\\`, `?` or `#`, after the
+    last `@`."""
     rest = value[after_scheme:]
     i = 0
     while i < len(rest) and rest[i] in "/\\":
@@ -391,7 +395,37 @@ def _stdlib_special_host(value: str, after_scheme: int):
         if j != -1 and j < end:
             end = j
     authority = rest[:end]
-    hostport = authority[authority.rfind("@") + 1:]
+    return authority[authority.rfind("@") + 1:]
+
+
+def _ipvfuture_host(value: str, after_scheme: int) -> Optional[str]:
+    """The lowercased bracketed literal when the URL's host is an IPvFuture
+    literal, else None. Such a host has no address and no class: neither
+    httpx nor curl sends a request to one, and a WHATWG reader refuses it, so
+    reading it as unparsed would refuse a call no client can make."""
+    hostport = _authority_host(value, after_scheme)
+    if not hostport.startswith("["):
+        return None
+    close = hostport.find("]")
+    if close == -1 or not _IPVFUTURE_RE.match(hostport[:close + 1]):
+        return None
+    after = hostport[close + 1:]
+    if after and not after.startswith(":"):
+        raise _Refused("ipv6")
+    _check_port(after[1:])
+    return hostport[:close + 1].lower()
+
+
+def _stdlib_special_host(value: str, after_scheme: int):
+    """The WHATWG host of a special-scheme URL, read with the stdlib.
+
+    Returns an ``ipaddress`` address or a lowercased ASCII name. Raises
+    ``_Refused`` where the WHATWG algorithm refuses the URL. A non-ASCII host,
+    or one with an A-label, is converted with UTS #46 (``to_ascii``: the
+    value-origin core's tables, nontransitional); a host the conversion
+    refuses is refused, and so is one holding U+1E9E, on which UTS #46 tables
+    disagree."""
+    hostport = _authority_host(value, after_scheme)
     if hostport.startswith("["):
         close = hostport.find("]")
         if close == -1:
@@ -414,13 +448,17 @@ def _stdlib_special_host(value: str, after_scheme: int):
         host = unquote_to_bytes(host).decode("utf-8")
     except UnicodeDecodeError:
         raise _Refused("host") from None
-    if not host.isascii():
-        raise _Refused("host")             # needs UTS #46: the `parsers` extra
+    if not host.isascii() or any(label.startswith("xn--")
+                                 for label in host.lower().split(".")):
+        if "\u1e9e" in host:
+            raise _Refused("host")         # UTS #46 tables disagree on U+1E9E
+        converted = _to_ascii(host)
+        if not converted:
+            raise _Refused("host")
+        host = converted
     host = host.lower()
     if any(c in _FORBIDDEN_DOMAIN for c in host):
         raise _Refused("host")
-    if any(label.startswith("xn--") for label in host.split(".")):
-        raise _Refused("host")             # an A-label is validated by UTS #46
     if _ends_in_a_number(host):
         return _whatwg_ipv4(host)
     return host
@@ -443,7 +481,11 @@ def _ada_special_host(value: str):
 
 
 def _whatwg_host(value: str, after_scheme: int):
-    """The WHATWG host, by ada-url when the `parsers` extra is installed."""
+    """The WHATWG host, by ada-url when the `parsers` extra is installed. An
+    IPvFuture literal is read the same way on both (``_ipvfuture_host``)."""
+    future = _ipvfuture_host(value, after_scheme)
+    if future is not None:
+        return future
     if _ADA is not None:
         return _ada_special_host(value)
     return _stdlib_special_host(value, after_scheme)

@@ -535,14 +535,14 @@ def test_a_long_url_is_read_whole(reader):
     assert shape.raw == url
 
 
-def test_without_the_parsers_extra_a_non_ascii_host_is_unparsed(monkeypatch):
+def test_without_the_parsers_extra_a_non_ascii_host_is_read_with_uts46(monkeypatch):
     import xaidr.scanner.url_parse as up
     monkeypatch.setattr(up, "_ADA", None, raising=False)
-    for url in ("http://bücher.example/", "http://metadata。google。internal/",
-                "http://xn--bcher-kva.example/"):
+    for url in ("http://bücher.example/", "http://xn--bcher-kva.example/"):
         shape = parse_url(url)
-        assert shape is not None and shape.unparsed, f"{url!r} -> {shape}"
-        assert classify_url(url) == ("execute", "critical"), (url, classify_url(url))
+        assert shape is not None and shape.host == "xn--bcher-kva.example" and not shape.unparsed, (
+            f"{url!r} -> {shape}: an international name is reported as unreadable")
+    assert classify_url("http://metadata。google。internal/") == ("credential_access", "critical")
 
 
 @pytest.mark.requires_dev_extra
