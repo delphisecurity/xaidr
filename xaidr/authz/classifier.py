@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+from collections.abc import Mapping
 from typing import NamedTuple, Optional
 from ..failclosed import record_asset_fault as _record_asset_fault
 
@@ -360,6 +361,29 @@ SHELL_READER_RAISED = "shell.reader_raised"
 SQL_READER_RAISED = "sql.reader_raised"
 URL_READER_RAISED = "net.reader_raised"
 CALL_READER_RAISED = "arguments.reader_raised"
+
+
+#: The rule on a call whose arguments are a value no reader reads (bytes, a
+#: set, an arbitrary object): the call is not read and gets the strict class.
+ARGUMENTS_NOT_READ = "arguments.not_read"
+#: What ``read_arguments`` returns for such a call.
+NOT_READ = object()
+
+
+def read_arguments(arguments):
+    """The arguments as the readers read them. ``None`` and an object
+    (``Mapping``) are read as they are. A string, list or tuple is read as the
+    value of an ``args`` key, and a number or a boolean as its text, so a
+    command passed as the whole arguments value is read as one. Anything else
+    returns ``NOT_READ``: a call no reader reads, which is never let through as
+    read. Never raises."""
+    if arguments is None or isinstance(arguments, Mapping):
+        return arguments
+    if isinstance(arguments, (str, list, tuple)):
+        return {"args": arguments}
+    if isinstance(arguments, (bool, int, float)):
+        return {"args": str(arguments)}
+    return NOT_READ
 
 
 def arguments_too_deep(arguments) -> bool:
@@ -1240,9 +1264,12 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
             matched_by_tool_name = True
             break
 
-    # A call nested past the bound is not read: the strict class, unless the
-    # name already gave a critical one. Nothing below walks it.
-    if isinstance(arguments, dict) and arguments_too_deep(arguments):
+    # A call nested past the bound, or whose arguments no reader reads, is not
+    # read: the strict class, unless the name already gave a critical one.
+    # Nothing below walks it.
+    arguments = read_arguments(arguments)
+    if arguments is NOT_READ or (isinstance(arguments, dict)
+                                 and arguments_too_deep(arguments)):
         if _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
             impact_class, tier = _strict_class()
         return (impact_class if impact_class in IMPACT_CLASSES else "unknown",
@@ -1391,7 +1418,11 @@ def classify_call_reading(
                                         rule.get("impact_tier", "medium"),
                                         "tool_name", str(rule.get("id"))))
                 break
-        if isinstance(arguments, dict) and arguments_too_deep(arguments):
+        arguments = read_arguments(arguments)
+        if arguments is NOT_READ:
+            strict = _strict_class()
+            out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_NOT_READ))
+        elif isinstance(arguments, dict) and arguments_too_deep(arguments):
             strict = _strict_class()
             out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_TOO_DEEP))
         elif isinstance(arguments, dict) and arguments:

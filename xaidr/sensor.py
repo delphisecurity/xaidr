@@ -48,7 +48,10 @@ from .authz.classifier import (
 )
 from .authz.classifier import bound_faults as _bound_faults
 from .authz.classifier import (
+    ARGUMENTS_NOT_READ as _ARGUMENTS_NOT_READ,
     ARGUMENTS_TOO_DEEP as _ARGUMENTS_TOO_DEEP,
+    NOT_READ as _NOT_READ,
+    read_arguments as _read_arguments,
     CALL_READER_RAISED as _CALL_READER_RAISED,
     arguments_too_deep as _arguments_too_deep,
 )
@@ -2791,6 +2794,13 @@ class DelphiSensor:
         # either, so the verdict does not depend on the interpreter's stack.
         if _arguments_too_deep(arguments):
             return self._unread_call_result(_ARGUMENTS_TOO_DEEP, name, **extra)
+        # Arguments that are not an object are read as a value (a string, list
+        # or tuple as the value of `args`, a number or boolean as its text);
+        # a value no reader reads is a call not read. The gates hash the
+        # arguments as the caller passed them.
+        read = _read_arguments(arguments)
+        if read is _NOT_READ:
+            return self._unread_call_result(_ARGUMENTS_NOT_READ, name, **extra)
         try:
             gated = self._run_gates(
                 "tool_call",
@@ -2807,7 +2817,7 @@ class DelphiSensor:
                 return gated
             self._breaker_tool_tick()
             result = self._scan_tool_call_impl(
-                tool_name, arguments, mcp_server, origin_context, server_name
+                tool_name, read, mcp_server, origin_context, server_name
             )
         except (DelphiBlockedError, _ExtensionContractError):
             # _VerdictStrengthenedError is a CONTRACT violation in an
@@ -2834,7 +2844,7 @@ class DelphiSensor:
         # whose bounds live in the CLASSIFIER rather than in the verdict's rule
         # list, so it is the one that has to be asked directly.
         return self._post_scan_gate(
-            result, "tool_call", name, arguments=arguments, **extra)
+            result, "tool_call", name, arguments=read, **extra)
 
     @staticmethod
     def _is_reader_fault(exc: BaseException) -> bool:
