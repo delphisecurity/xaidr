@@ -12,6 +12,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 from typing import NamedTuple, Optional
 from ..failclosed import record_asset_fault as _record_asset_fault
 
@@ -1072,23 +1073,68 @@ _MAX_COMMAND_NODES = 4_096
 _MAX_COMMAND_DEPTH = MAX_ARGUMENT_DEPTH
 
 
-def _command_line(value) -> Optional[str]:
-    """The command line a value under a command-like key holds, or None. A list
-    is joined, which is how `args: ["-c", "cat /etc/shadow"]` style calls
-    arrive."""
-    if isinstance(value, str) and value.strip():
-        return value
+#: Keys whose string value is a command line as the shell reads it: a quote
+#: there that never closes is a line the shell itself cannot run, so the reader
+#: reports it as not read. Under the other ``SHELL_ARG_KEYS`` (``code``,
+#: ``args``) a value is scanned for commands; it is often source code or a
+#: label, where a lone quote is ordinary text.
+SHELL_LINE_KEYS = ("command", "cmd", "script", "shell")
+
+#: The ``notes`` reason on a ``CallReading`` for a value under a key outside
+#: ``SHELL_LINE_KEYS`` whose quotes do not pair up: it is read with every quote
+#: and backslash taken as a literal character, so a command after the quote is
+#: still read, and the imbalance alone gives no finding.
+SHELL_QUOTES_READ_LITERALLY = "shell.quotes_read_literally"
+
+_SHELL_QUOTING = re.compile(r"""([\\'"])""")
+
+
+def _has_unbalanced_quote(line: str) -> bool:
+    from ..scanner.command_parse import parse_command
+
+    return any("quote" in seg.degraded_reasons for seg in parse_command(line))
+
+
+def _command_lines(key: str, value) -> list:
+    """``[(command line, read literally)]`` for a value under the command-like
+    key ``key``.
+
+    A list (or tuple) is an argument vector: its items are the command's words
+    exactly, so it is read as those words quoted for the shell (a quote inside
+    an item is a character, never an unbalanced quote), and each item holding
+    whitespace is read again as a command line of its own, its words split on
+    whitespace: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+
+    A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
+    string whose quotes do not pair up is read with its quotes taken literally
+    (the second element is True)."""
+    if isinstance(value, str):
+        if not value.strip():
+            return []
+        if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
+            return [(_SHELL_QUOTING.sub(r"\\\1", value), True)]
+        return [(value, False)]
     if isinstance(value, (list, tuple)) and value:
-        parts = [str(v) for v in value if isinstance(v, (str, int, float))]
-        if parts:
-            return " ".join(parts)
-    return None
+        words = [str(v) for v in value
+                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+        if not words:
+            return []
+        out = [(shlex.join(words), False)]
+        for word in words:
+            parts = word.split()
+            if len(parts) > 1:
+                out.append((shlex.join(parts), False))
+        return out
+    return []
 
 
-def _walk_commands(arguments) -> tuple:
+def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
     """``(commands, complete)``: every ``(path, command line)`` under a
-    ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them. The
-    path is spelled as ``_walk_values`` spells it (``job.steps[1].script``).
+    ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them
+    (``_command_lines`` gives the lines one value holds). The path is spelled
+    as ``_walk_values`` spells it (``job.steps[1].script``). A value read with
+    its quotes taken literally adds ``(path, SHELL_QUOTES_READ_LITERALLY)`` to
+    ``notes`` when a list is given.
 
     ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
     ``_MAX_COMMAND_DEPTH`` or ``_MAX_CANDIDATE_VALUES`` commands) stopped the
@@ -1108,13 +1154,15 @@ def _walk_commands(arguments) -> tuple:
         else:
             return
         for key, value, here in items:
-            if key is not None and str(key).lower() in SHELL_ARG_KEYS:
-                line = _command_line(value)
-                if line is not None:
+            lowered = str(key).lower() if key is not None else None
+            if lowered in SHELL_ARG_KEYS:
+                for line, literal in _command_lines(lowered, value):
                     if len(out) >= _MAX_CANDIDATE_VALUES:
                         state["complete"] = False
                         return
                     out.append((here, line))
+                    if literal and notes is not None:
+                        notes.append((here, SHELL_QUOTES_READ_LITERALLY))
             if isinstance(value, (dict, list, tuple)):
                 walk(value, depth + 1, here)
                 if not state["complete"] and len(out) >= _MAX_CANDIDATE_VALUES:
@@ -1301,6 +1349,9 @@ class CallReading(NamedTuple):
     impact_class: str
     impact_tier: str
     classes: tuple  # of ClassReading, in the order the call lists them
+    #: ``(argument path, reason)`` for each value not read as written that
+    #: carries no class of its own (``SHELL_QUOTES_READ_LITERALLY``).
+    notes: tuple = ()
 
 
 #: Reasons for a class that comes from the walk, not from one value.
@@ -1327,6 +1378,7 @@ def classify_call_reading(
     above every class listed; it names no class of its own.
     """
     out: list = []
+    notes: list = []
     try:
         impact_class, impact_tier = _classify_impl(tool_name, arguments, mcp_server)
     except Exception:
@@ -1343,7 +1395,7 @@ def classify_call_reading(
             strict = _strict_class()
             out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_TOO_DEEP))
         elif isinstance(arguments, dict) and arguments:
-            commands, complete = _walk_commands(arguments)
+            commands, complete = _walk_commands(arguments, notes)
             for path, command in commands:
                 found = _classify_command_detail(command)
                 if found is not None:
@@ -1369,4 +1421,5 @@ def classify_call_reading(
         # class, instead of returning the classes read so far as the whole call.
         strict = _strict_class()
         out.append(ClassReading(strict[0], strict[1], "arguments", CALL_READER_RAISED))
-    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)))
+    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)),
+                       tuple(dict.fromkeys(notes)))

@@ -100,8 +100,8 @@ def test_a_named_tool_keeps_its_class_when_the_command_is_milder():
         "low", "medium")
 
 
-def test_a_list_value_is_one_command_line():
-    assert extract_shell_commands({"args": ["-c", "echo hi"]}) == ["-c echo hi"]
+def test_a_list_value_is_read_as_its_words_and_each_spaced_item_as_a_line():
+    assert extract_shell_commands({"args": ["-c", "echo hi"]}) == ["-c 'echo hi'", "echo hi"]
 
 
 def test_every_command_like_value_is_extracted_in_order():
