@@ -75,7 +75,12 @@ def test_the_bound_is_the_cores():
 @pytest.mark.parametrize("depth,too_deep", [(1, False), (31, False), (32, False),
                                             (33, True), (1_200, True), (100_000, True)])
 def test_depth_is_counted_with_the_arguments_object_as_one(depth, too_deep):
-    assert arguments_too_deep(args_at(depth, {"note": "ready"})) is too_deep
+    assert arguments_too_deep(args_at(depth, {"note": "ready"})) is too_deep, (
+        f"a call nested {depth} levels deep is measured as "
+        f"{'within' if too_deep else 'past'} the bound: "
+        + ("the readers walk a call past the bound, and the verdict depends on the "
+           "interpreter's stack" if too_deep else
+           "an ordinary nested call is reported as not read and blocked"))
 
 
 def test_a_list_is_a_level_and_a_self_reference_is_too_deep():

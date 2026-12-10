@@ -662,9 +662,10 @@ def test_a_blocking_sensor_blocks_a_metadata_name_with_a_port(sensor):
         "name with a port: the call reaches the metadata endpoint")
 
 
-# Ordinary text that is not a host and a port keeps its reading: a time, a
-# ratio, a Windows drive, key:value text, a Python slice and a scheme-less path.
-# Pinned value by value: (host, address kind) or None for "not a URL".
+# Ordinary text: a time or a ratio reads as an address and a port and gets no
+# finding; a Windows drive, key:value text, a Python slice and a scheme-less path
+# are not URLs. Pinned value by value: (host, address kind) or None for "not a
+# URL".
 ORDINARY_TEXT_READINGS = {
     "10:30": ("10", "private"),
     "16:9": ("16", "private"),
@@ -689,10 +690,12 @@ ORDINARY_TEXT_READINGS = {
 
 
 @pytest.mark.parametrize("value", sorted(ORDINARY_TEXT_READINGS))
-def test_ordinary_text_keeps_its_reading(reader, value):
+def test_ordinary_text_is_read_as_pinned(reader, value):
     shape = parse_url(value)
     got = None if shape is None else (shape.host, shape.address)
-    assert got == ORDINARY_TEXT_READINGS[value], f"{reader}: {value!r} is now read as {shape}"
+    assert got == ORDINARY_TEXT_READINGS[value], (
+        f"{reader}: {value!r} is read as {shape}, not {ORDINARY_TEXT_READINGS[value]}: "
+        "a rule on the host it names applies to ordinary text")
     assert classify_url(value) in (None, ("read", "medium")), classify_url(value)
 
 
