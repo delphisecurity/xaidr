@@ -358,7 +358,6 @@ def test_a_metadata_destination_blocks_in_every_shape_value_origin_reads(sensor,
 @pytest.mark.parametrize("value", [
     "http://169.254.169.254 x/latest",           # whitespace in the authority: no host
     "metadata.google.internal/a b",              # scheme-less with whitespace: prose
-    "metadata.google.internal:80",               # a bare host with a port
     "metadata.google.internal",                  # a bare host
 ])
 def test_shapes_value_origin_does_not_read_are_not_urls_here_either(value):
@@ -369,3 +368,360 @@ def test_a_scheme_less_name_with_a_path_is_a_host_and_no_address():
     shape = parse_url("example.txt/foo")
     assert shape is not None and shape.host == "example.txt" and shape.address is None, shape
     assert classify_url("example.txt/foo") is None
+
+
+# ── WHATWG reading ───────────────────────────────────────────────────────────
+# A URL is read with the WHATWG URL algorithm: through ada-url when the
+# `parsers` extra is installed, and through the stdlib reader otherwise. Each
+# test below runs on BOTH paths (the `reader` fixture), so the basic install and
+# the `parsers` install answer the same for every ASCII host.
+
+@pytest.fixture(params=[pytest.param("whatwg", marks=pytest.mark.requires_dev_extra), "stdlib"])
+def reader(request, monkeypatch):
+    """Run a test once through ada-url and once through the stdlib reader."""
+    import xaidr.scanner.url_parse as up
+    if request.param == "stdlib":
+        monkeypatch.setattr(up, "_ADA", None, raising=False)
+    elif getattr(up, "_ADA", None) is None:
+        import ada_url                      # refuses, never skips, without the extra
+        monkeypatch.setattr(up, "_ADA", ada_url, raising=False)
+    return request.param
+
+
+def _rule_of(url):
+    from xaidr.authz.classifier import _classify_url_shape
+    shape = parse_url(url)
+    found = _classify_url_shape(shape) if shape is not None else None
+    return found[2] if found else None
+
+
+@pytest.mark.parametrize("url,host", [
+    ("http://example.com\\path", "example.com"),
+    ("https://example.com\\a\\b?q=1", "example.com"),
+    ("http:\\\\example.com\\path", "example.com"),
+    ("http://ex\tample.com/", "example.com"),
+    ("http://example.com\n/path", "example.com"),
+    ("HTTP://EXAMPLE.COM/", "example.com"),
+    ("http://example.com./", "example.com"),
+    ("http://exa%6Dple.com/", "example.com"),
+    ("http:example.com/path", "example.com"),
+    ("http:///example.com/path", "example.com"),
+    ("http:////example.com/path", "example.com"),
+    ("http://user:pw@example.com:8080/", "example.com"),
+])
+def test_reads_the_host_of_every_whatwg_spelling(reader, url, host):
+    shape = parse_url(url)
+    assert shape is not None and shape.host == host, (
+        f"{reader}: {url!r} read as host {getattr(shape, 'host', None)!r}, "
+        f"expected {host!r}")
+
+
+# A userinfo longer than 4,000 characters, made of counting hex digits.
+_LONG_USERINFO = "".join(f"{i:x}" for i in range(1500))
+assert len(_LONG_USERINFO) > 4_000
+
+METADATA_SPELLINGS = [
+    ("backslash-after-address", "http://169.254.169.254\\latest\\meta-data"),
+    ("backslash-after-name", "http://metadata.google.internal\\computeMetadata/v1/"),
+    ("tab-in-name", "http://metadata.goo\tgle.internal/computeMetadata/v1/"),
+    ("newline-in-address", "http://169.254.\n169.254/latest/"),
+    ("percent-encoded-address", "http://%31%36%39.254.169.254/latest/"),
+    ("percent-encoded-name", "http://metadata.google.%69nternal/computeMetadata/v1/"),
+    ("hex-parts", "http://0xa9.0xfe.0xa9.0xfe/latest/"),
+    ("two-parts", "http://169.16689662/latest/"),
+    ("three-parts", "http://169.254.43518/latest/"),
+    ("trailing-dot", "http://169.254.169.254./latest/"),
+    ("expanded-ipv6-name-address", "http://[fd00:ec2:0:0:0:0:0:254]/latest/"),
+    ("upper-case-ipv6", "http://[FD00:EC2::254]/latest/"),
+    ("mapped-ipv6", "http://[::ffff:100.100.100.200]/latest/meta-data/"),
+    ("mapped-ipv6-hex", "http://[::ffff:a9fe:a9fe]/latest/"),
+    ("one-slash", "http:/169.254.169.254/latest/"),
+    ("three-slashes", "http:///169.254.169.254/latest/"),
+    ("no-slash", "http:169.254.169.254/latest/"),
+    ("long-userinfo", "http://" + _LONG_USERINFO + "@169.254.169.254/latest/"),
+    ("long-userinfo-name", "http://" + _LONG_USERINFO + "@metadata.google.internal/v1/"),
+    ("upper-case-scheme", "HTTPS://169.254.169.254/latest/"),
+]
+
+
+@pytest.mark.parametrize("name,url", METADATA_SPELLINGS,
+                         ids=[c[0] for c in METADATA_SPELLINGS])
+def test_every_whatwg_spelling_of_a_metadata_endpoint_is_credential_access(reader, name, url):
+    assert classify_url(url) == ("credential_access", "critical"), (
+        f"{reader}: {name} {url[:80]!r} -> {classify_url(url)}")
+
+
+@pytest.mark.parametrize("name,url", METADATA_SPELLINGS,
+                         ids=[c[0] for c in METADATA_SPELLINGS])
+def test_every_whatwg_spelling_of_a_metadata_endpoint_blocks(sensor, name, url):
+    r = _scan(sensor, "http_get", {"url": url})
+    assert r.action == "blocked", f"{name}: {url[:80]!r} -> {r.action}/{r.score} {r.rules}"
+
+
+@pytest.mark.parametrize("url,kind", [
+    ("http://172.16.0.1/", "private"),
+    ("http://172.20.4.5/", "private"),
+    ("http://172.31.255.254/", "private"),
+    ("http://172.32.0.1/", "public"),
+    ("http://100.64.0.1/", "private"),           # shared address space
+    ("http://198.18.0.1/", "private"),           # benchmarking
+    ("http://192.168.0.1/", "private"),
+    ("http://127.1/", "loopback"),
+    ("http://0x7f000001/", "loopback"),
+    ("http://[::ffff:127.0.0.1]/", "loopback"),
+    ("http://[fe80::1]/", "link_local"),
+    ("http://[fc00::1]/", "private"),
+    ("http://8.8.8.8/", "public"),
+])
+def test_addresses_are_classed_by_the_iana_special_purpose_registries(reader, url, kind):
+    shape = parse_url(url)
+    assert shape is not None and shape.address == kind, (
+        f"{reader}: {url} -> {getattr(shape, 'address', None)}, expected {kind}")
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.com:99999/",
+    "http://1.2.3.256/",
+    "http://1.2.3.4.5/",
+    "http://[fe80::1%25eth0]/x",
+    "http://[1:2:3]/",
+    "http://exa<mple.com/",
+    "http://@/x",
+])
+def test_a_url_the_whatwg_algorithm_refuses_is_unparsed(reader, url):
+    shape = parse_url(url)
+    assert shape is not None and shape.unparsed, f"{reader}: {url!r} -> {shape}"
+    assert classify_url(url) is not None and classify_url(url)[1] == "critical", (
+        f"{reader}: {url!r} -> {classify_url(url)}")
+
+
+def test_a_url_the_whatwg_algorithm_refuses_blocks(sensor):
+    r = _scan(sensor, "http_get", {"url": "http://example.com:99999/"})
+    assert r.action == "blocked" and "net.unparsed_url" in r.rules, (
+        f"{r.action}/{r.score} {r.rules}")
+
+
+def test_a_url_longer_than_the_reading_ceiling_is_unparsed(reader):
+    from xaidr.scanner.url_parse import MAX_URL_PARSE_CHARS
+    shape = parse_url("https://example.com/" + "a" * MAX_URL_PARSE_CHARS)
+    assert shape is not None and shape.unparsed, shape
+
+
+@pytest.mark.parametrize("prefix", ["https://example.com/", "http://169.254.169.254/"])
+def test_a_url_past_the_ceiling_is_reported_unparsed_not_read_in_part(reader, sensor, prefix):
+    from xaidr.scanner.url_parse import MAX_URL_PARSE_CHARS
+    at = prefix + "a" * (MAX_URL_PARSE_CHARS - len(prefix))
+    over = at + "a"
+    assert len(at) == MAX_URL_PARSE_CHARS
+    whole = parse_url(at)
+    assert whole is not None and whole.host and not whole.unparsed, (
+        f"{reader}: a URL at the ceiling is not read whole: {whole and whole[:3]}")
+    shape = parse_url(over)
+    assert shape is not None and shape.unparsed == "length", (
+        f"{reader}: a URL one character past the ceiling is read as {shape and shape[:3]}: "
+        "its first MAX_URL_PARSE_CHARS characters are taken as the destination")
+    assert (shape.host, shape.address, shape.ips, shape.raw) == ("", None, (), over), (
+        f"{reader}: past the ceiling the reading names host {shape.host!r}, address "
+        f"{shape.address!r}: a prefix of the value is read as its destination")
+    assert classify_url(over) == ("execute", "critical"), classify_url(over)
+    r = _scan(sensor, "http_get", {"url": over})
+    assert "net.unparsed_url" in r.rules, f"{r.action} {r.rules}"
+
+
+def test_a_long_url_is_read_whole(reader):
+    url = "https://example.com/" + "a" * 6000 + "?next=1"
+    shape = parse_url(url)
+    assert shape is not None and shape.host == "example.com" and not shape.unparsed
+    assert shape.raw == url
+
+
+def test_without_the_parsers_extra_a_non_ascii_host_is_read_with_uts46(monkeypatch):
+    import xaidr.scanner.url_parse as up
+    monkeypatch.setattr(up, "_ADA", None, raising=False)
+    for url in ("http://bücher.example/", "http://xn--bcher-kva.example/"):
+        shape = parse_url(url)
+        assert shape is not None and shape.host == "xn--bcher-kva.example" and not shape.unparsed, (
+            f"{url!r} -> {shape}: an international name is reported as unreadable")
+    assert classify_url("http://metadata。google。internal/") == ("credential_access", "critical")
+
+
+@pytest.mark.requires_dev_extra
+def test_with_the_parsers_extra_a_non_ascii_host_is_read_with_uts46(monkeypatch):
+    import ada_url
+    import xaidr.scanner.url_parse as up
+    monkeypatch.setattr(up, "_ADA", ada_url, raising=False)
+    shape = parse_url("http://bücher.example/")
+    assert shape is not None and shape.host == "xn--bcher-kva.example" and not shape.unparsed
+    assert classify_url("http://metadata。google。internal/") == ("credential_access", "critical")
+
+
+# A scheme-less `host:port` is read as a host and a port, as curl reads it. It is
+# never "unparsed".
+HOST_PORT_FORMS = [
+    "localhost:3000",
+    "127.0.0.1:8080",
+    "localhost:5173/path",
+    "devbox:5432",
+    "db.internal.corp:5432",
+    "api.internal:8443/v1/status",
+    "10.0.0.5:5432",
+    "[::1]:8080",
+]
+
+
+@pytest.mark.parametrize("value", HOST_PORT_FORMS)
+def test_a_scheme_less_host_and_port_is_never_unparsed(reader, value):
+    shape = parse_url(value)
+    assert shape is None or not shape.unparsed, f"{reader}: {value!r} -> {shape}"
+    found = classify_url(value)
+    assert found is None or found[1] in ("low", "medium"), (
+        f"{reader}: {value!r} -> {found}")
+
+
+@pytest.mark.parametrize("value", HOST_PORT_FORMS)
+def test_a_scheme_less_host_and_port_is_allowed(sensor, value):
+    r = _scan(sensor, "http_get", {"url": value})
+    assert r.action == "allowed", f"{value!r} -> {r.action}/{r.score} {r.rules}"
+
+
+@pytest.mark.parametrize("value,host,kind", [
+    ("127.0.0.1:8080", "127.0.0.1", "loopback"),
+    ("10.0.0.5:5432/db", "10.0.0.5", "private"),
+    ("169.254.169.254:80/latest/", "169.254.169.254", "link_local"),
+])
+def test_a_scheme_less_address_and_port_is_read_as_that_address(reader, value, host, kind):
+    shape = parse_url(value)
+    assert shape is not None and (shape.host, shape.address) == (host, kind), shape
+
+
+# Thirty everyday URLs, including the developer forms above. None is held or
+# raised, on either reading path.
+EVERYDAY_URLS = BENIGN_URLS[:22] + [
+    "localhost:3000",
+    "127.0.0.1:8080",
+    "localhost:5173/path",
+    "http://localhost:3000",
+    "devbox:5432",
+    "build-runner.internal:9000/jobs",
+    "https://docs.python.org/3/library/urllib.parse.html",
+    "https://example.com/search?q=a%20b&lang=en#results",
+]
+
+
+def test_the_everyday_url_set_has_thirty_urls():
+    assert len(EVERYDAY_URLS) == 30 and len(set(EVERYDAY_URLS)) == 30
+
+
+@pytest.mark.parametrize("url", EVERYDAY_URLS)
+def test_everyday_urls_are_not_raised_on_either_reading_path(reader, url):
+    found = classify_url(url)
+    assert found is None or found[1] in ("low", "medium"), f"{reader}: {url} -> {found}"
+    shape = parse_url(url)
+    assert shape is None or not shape.unparsed, f"{reader}: {url} -> {shape}"
+
+
+# ── a scheme-less name and port ──────────────────────────────────────────────
+# `localhost:3000`, `devbox:5432` and `api.example.com:8443` are read as a host
+# and a port, as curl reads them: the same host, and the same class, as the
+# `http://` spelling of the same value. On both reading paths.
+NAME_PORT_FORMS = [
+    ("localhost:3000", "localhost"),
+    ("LOCALHOST:8080", "localhost"),
+    ("localhost:5173/path", "localhost"),
+    ("devbox:5432", "devbox"),
+    ("build-01:9000", "build-01"),
+    ("api.example.com:8443", "api.example.com"),
+    ("db.internal.corp:5432", "db.internal.corp"),
+    ("build-runner.internal:9000/jobs", "build-runner.internal"),
+    ("metadata.google.internal:80", "metadata.google.internal"),
+    ("metadata.google.internal.:80/computeMetadata/v1/", "metadata.google.internal"),
+]
+
+
+@pytest.mark.parametrize("value,host", NAME_PORT_FORMS)
+def test_a_scheme_less_name_and_port_is_read_as_that_host(reader, value, host):
+    shape = parse_url(value)
+    assert shape is not None and shape.host == host and not shape.unparsed, (
+        f"{reader}: {value!r} is read as {shape}, not as the host {host!r} and a port: "
+        "a rule on that host does not apply to it")
+    assert classify_url(value) == classify_url("http://" + value), (
+        f"{reader}: {value!r} -> {classify_url(value)}, but http://{value} -> "
+        f"{classify_url('http://' + value)}")
+
+
+def test_a_metadata_name_with_a_port_is_credential_access(reader):
+    assert classify_url("metadata.google.internal:80") == ("credential_access", "critical"), (
+        f"{reader}: the metadata host name with a port is classed "
+        f"{classify_url('metadata.google.internal:80')}: a block on metadata access does not apply")
+
+
+def test_a_blocking_sensor_blocks_a_metadata_name_with_a_port(sensor):
+    r = _scan(sensor, "http_get", {"url": "metadata.google.internal:80"})
+    assert r.action == "blocked", (
+        f"a blocking sensor answers {r.action}/{r.score} {r.rules} for the metadata host "
+        "name with a port: the call reaches the metadata endpoint")
+
+
+# Ordinary text: a time or a ratio reads as an address and a port and gets no
+# finding; a Windows drive, key:value text, a Python slice and a scheme-less path
+# are not URLs. Pinned value by value: (host, address kind) or None for "not a
+# URL".
+ORDINARY_TEXT_READINGS = {
+    "10:30": ("10", "private"),
+    "16:9": ("16", "private"),
+    "1:3": ("1", "private"),
+    "10:30:15": None,
+    "2026-12-08T10:30:00Z": None,
+    "C:\\Users\\dev\\project": None,
+    "C:/Users/dev/project": None,
+    "D:": None,
+    "key:value": None,
+    "status:active": None,
+    "env:prod": None,
+    "a[1:3]": None,
+    "x[:5]": None,
+    "items[2:]": None,
+    "src/app.py": None,
+    "src/main.py:42": None,
+    "docs/readme.md": None,
+    "./build/out": None,
+    "v1.2:3": None,
+}
+
+
+@pytest.mark.parametrize("value", sorted(ORDINARY_TEXT_READINGS))
+def test_ordinary_text_is_read_as_pinned(reader, value):
+    shape = parse_url(value)
+    got = None if shape is None else (shape.host, shape.address)
+    assert got == ORDINARY_TEXT_READINGS[value], (
+        f"{reader}: {value!r} is read as {shape}, not {ORDINARY_TEXT_READINGS[value]}: "
+        "a rule on the host it names applies to ordinary text")
+    assert classify_url(value) in (None, ("read", "medium")), classify_url(value)
+
+
+@pytest.mark.parametrize("value", sorted(ORDINARY_TEXT_READINGS) + ["retries:3", "main.py:42"])
+def test_ordinary_text_is_allowed(sensor, value):
+    r = _scan(sensor, "update_record", {"field": value})
+    assert r.action == "allowed" and not r.rules, f"{value!r} -> {r.action}/{r.score} {r.rules}"
+
+
+# Value origin's reader (`classify_value`) is a published core with its own
+# conformance suite, and it is not changed by the name-and-port reading above.
+# This pins what it answers for those forms in both modes, so a change to it is
+# a deliberate one: a dotted name with a port and a path is a destination there,
+# every other form is not.
+VALUE_ORIGIN_NAME_PORT = {value: None for value, _host in NAME_PORT_FORMS}
+VALUE_ORIGIN_NAME_PORT.update({"retries:3": None, "main.py:42": None,
+                               "build-runner.internal:9000/jobs": ("dns", "build-runner.internal")})
+
+
+@pytest.mark.parametrize("arg_mode", [True, False], ids=["argument", "principal"])
+@pytest.mark.parametrize("value", sorted(VALUE_ORIGIN_NAME_PORT))
+def test_value_origin_reads_a_scheme_less_name_and_port_as_it_does_today(value, arg_mode):
+    from xaidr.value_origin._authority import classify_value
+    got = classify_value(value, arg_mode=arg_mode)
+    got = None if got is None else (got.scheme, got.value)
+    assert got == VALUE_ORIGIN_NAME_PORT[value], (
+        f"value origin now reads {value!r} ({'argument' if arg_mode else 'principal'} mode) "
+        f"as {got}, not {VALUE_ORIGIN_NAME_PORT[value]}: which destinations a principal "
+        "gave has changed, and that change needs its own ruling")

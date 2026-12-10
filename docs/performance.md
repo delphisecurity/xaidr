@@ -38,7 +38,7 @@ so the same input reads the same on every machine. What that work costs in time
 is the figure below: the worst CPU time of one call on each path's adversarial
 inputs (`scripts/scan_paths.py`), the worst of every pytest cell of GitHub's
 `ubuntu-latest` runners (CI run 41462272430, 2026-11-02; the slowest is py3.10
-on every path). The runners are the reference because they are the slowest
+on every path; the parsers row is from CI run 48481087012, 2026-12-10, py3.10). The runners are the reference because they are the slowest
 machine measured: the build machine (macOS arm64, 3.12.15) takes about a third
 as long. Each path keeps one timing check (`tests/test_path_timing.py`) at 1.5
 times its runner figure, or 50 ms where the figure is too small for a shared
@@ -53,7 +53,7 @@ again (`python scripts/scan_paths.py`).
 | one L1 rule on one input, at the cap | `curl ` x 20 000 (the battery's verb flood) | 0.548 s | 0.822 s | 0.152 s |
 | the typo normalizer | `a.` x 200 000 | 0.145 s | 0.217 s | 0.043 s |
 | a text detector | a URL of 200 000 `%2F` | 0.328 s | 0.492 s | 0.095 s |
-| the command and SQL parsers | a command at the input cap | 0.033 s | 0.05 s | 0.009 s |
+| the command and SQL parsers | `cat` and 16,384 file names (4 x the token bound), read to the 65,536-character input bound | 0.095 s | 0.143 s | 0.029 s |
 | the A2A id check | `..%2f` x 16 000 | 0.002 s | 0.05 s | 0.001 s |
 | one tool result's reading | 64 x 64 KiB of non-ASCII host names | 5.256 s | 7.884 s | 1.164 s |
 

@@ -5,6 +5,95 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 
 ## Unreleased
 
+## 1.22.0
+
+- URLs in tool arguments are read with the WHATWG URL algorithm. The new
+  optional extra `pip install 'xaidr[parsers]'` reads them with ada-url, which
+  also maps non-ASCII hosts with UTS #46. Without it the stdlib reader removes
+  tab, CR and LF, reads a backslash as a slash, skips any run of slashes after
+  the scheme, ends the userinfo at the last `@`, percent-decodes the host,
+  reads IPv4 in every WHATWG form, and converts a non-ASCII host, or one with an
+  A-label, with UTS #46 (nontransitional, with the value-origin core's vendored
+  tables). A test sweeps every code point and asserts the stdlib reader never
+  names a host ada-url does not. `xaidr.scanner.url_parse.READER` names the
+  reader in use. The basic install still requires nothing.
+- A special-scheme URL the WHATWG algorithm refuses, a host the stdlib
+  reader's UTS #46 conversion refuses or that holds U+1E9E (on which UTS #46
+  tables disagree), and a URL longer than `MAX_URL_PARSE_CHARS` (64 KiB) are
+  read as `unparsed`, rule `net.unparsed_url` (execute/critical). A URL is read
+  whole up to that length. A bracketed IPvFuture literal (`[v1.ops:8]`) is read,
+  by both readers, as a host with no address and no class.
+- URL addresses are classed by the IANA IPv4 and IPv6 special-purpose address
+  registries, compared as numbers in canonical form. The new rule
+  `net.metadata_address` matches 100.100.100.200 and fd00:ec2::254 in every
+  spelling. Host rules compare every host any reading of the URL names.
+- A scheme-less host and port is read as that host and port, as curl reads it:
+  an address (`127.0.0.1:8080`) or a name (`localhost:3000`, `devbox:5432`,
+  `api.example.com:8443`), with the class of the same value written with
+  `http://`. It is never `unparsed`. A time or a ratio (`10:30`, `16:9`) reads
+  as an address and a port and gets no finding; a Windows drive, key:value
+  text, a slice and a scheme-less path are not read as URLs.
+- The shell parser names why a segment was not read whole, in
+  `ParsedCommand.degraded_reasons`: `quote`, `input`, `segments`, `tokens`,
+  `heredoc`, `payload_depth`, `encoded` or `interpreter`. Such a segment, unless
+  it is a non-shell interpreter's source, classifies as `shell.over_cap`
+  (execute/critical) and returns a `shell.over_cap` finding at 0.9. A non-shell
+  interpreter's payload keeps the `high` cap.
+- The shell reader's bounds are counts, so a line reads the same on every
+  machine: 65,536 characters, 1,024 segments, 4,096 tokens per segment, 4,096
+  heredoc lines, 16 heredocs per segment and four levels of payload nesting. A
+  400-line build script and a 600-path `git add` are read whole; a level past
+  the fourth is not read, interpreter source or not. The tokenizer and the
+  segment splitter run in time linear in the line; the tokenizer agrees with
+  `shlex.split` on a fixed-seed differential that runs in CI.
+- A `#` where a word starts begins a comment that runs to the end of its line.
+  A quote inside it is not an unbalanced quote, its words are still read, and
+  the next line is a command of its own, even when the comment ends in a
+  backslash. A `#` inside a word, inside quotes, in `${#var}` or in `$#` does
+  not begin a comment.
+- A list under a command-like key is an argument vector: it is read as its
+  words, so a quote inside an item is a character, and each item holding
+  whitespace is also read as a command line. A string under `command`, `cmd`,
+  `shell` or `script` is a command line, and a quote there that never closes is
+  a line not read. A string under `code` or `args` is scanned for commands:
+  when its quotes do not pair up it is read with them taken literally, so a
+  command after the quote keeps its class and the imbalance alone gives no
+  finding. `classify_call_reading()` records such a value in `notes`
+  (`shell.quotes_read_literally`).
+- A SQL value with a comment longer than the 4,000-character strip window
+  (`sql_parse.COMMENT_WINDOW`) is read whole and also returns the `unparsed`
+  shape (`sql.unparsed_input`).
+- Every command-like argument of a call is read: each value under a
+  `SHELL_ARG_KEYS` key, at any depth, and the strongest result wins
+  (`extract_shell_commands`). The shell stage also runs when the tool name
+  matched a rule, and then can only raise the class. The sensor's tool-argument
+  scan reads every command line too.
+- `classify_call_reading()` (exported from `xaidr.authz`) returns the class and
+  tier `classify()` returns, and beside them every class the call carries: the
+  tool name's and each argument reading's, each with the argument path it came
+  from and the rule that gave it, in the order the call lists them, with no
+  duplicates. A reader that raises is reported as not read, with the strict
+  class.
+- A tool call nested deeper than 32 levels (`MAX_ARGUMENT_DEPTH`; the arguments
+  object is level 1) is not read. `classify()` gives it the strict class,
+  `execute`/`critical`; `classify_call_reading()` names the reason
+  `arguments.too_deep`; and `scan_tool_call` blocks it (in monitor mode, flags
+  it) before any reader walks it. The check is iterative, so the answer is the
+  same on every Python version. The command walk reads to the same depth, and
+  up to 65,536 containers and 1,024 command lines; a call past either is not
+  read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
+  `arguments.commands_not_read_whole`.
+- Arguments that are not an object are read as a value: a string, list or tuple
+  as the value of `args`, a number or boolean as its text. Any other value is
+  not read: `classify()` gives the strict class, `classify_call_reading()` names
+  `arguments.not_read`, and `scan_tool_call` blocks it (in monitor mode, flags
+  it).
+- A reader that raises reports the value as not read, with its strict class and
+  a named finding: `shell.reader_raised`, `sql.reader_raised`,
+  `net.reader_raised`, and `arguments.reader_raised` for the whole call.
+  `classify()` answers an internal error with the strict class, and a fault
+  raised inside a reader blocks the tool call (in monitor mode, flags it).
+
 - Value origin records: every tool-call event carries `valueOrigin`, where the
   call's destination came from, and value origin never changes an action.
   `Sensor(value_origin=...)` takes `"record"` (the default) or `"off"`.

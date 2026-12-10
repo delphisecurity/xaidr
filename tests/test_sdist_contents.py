@@ -90,7 +90,7 @@ _MUST_NOT_SHIP = [
 # a shallow export, a runner without git). Each entry is a file a published
 # figure is read off.
 _FLOOR = [
-    "tests/fixtures/shell_corpus.json",   # 167 of 186, 165 of 277, the policy table
+    "tests/fixtures/shell_corpus.json",   # 168 of 186, 166 of 277, the policy table
     "benign_toolcalls/corpus.jsonl",      # the production-shaped FP bar
     "benign_a2a/nested.jsonl",
     "benign_longform/manifest.json",      # pins the generated long-form corpus

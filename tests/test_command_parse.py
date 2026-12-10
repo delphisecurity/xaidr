@@ -305,23 +305,32 @@ def test_payload_flag_with_no_value_is_not_a_payload():
 
 # ── depth cap ────────────────────────────────────────────────────────────────
 
-def test_depth_cap_expands_two_levels_then_stops():
+def _nest_payload(command, levels):
+    for _ in range(levels):
+        command = "bash -c '" + command.replace("'", "'\\''") + "'"
+    return command
+
+
+def test_depth_cap_expands_four_levels_then_stops():
     from xaidr.scanner.command_parse import _MAX_PAYLOAD_DEPTH
 
-    assert _MAX_PAYLOAD_DEPTH == 2
+    assert _MAX_PAYLOAD_DEPTH == 4
     segs = parse_command("""bash -c "sh -c 'cat /etc/shadow'" """)
     names = [s.name for s in segs]
     assert names == ["bash", "sh", "cat"], names
     assert [s.depth for s in segs] == [0, 1, 2]
     assert [s.nested for s in segs] == [False, True, True]
+    segs = parse_command(_nest_payload("cat /etc/shadow", 4))
+    assert [s.name for s in segs] == ["bash"] * 4 + ["cat"], [s.name for s in segs]
+    assert [s.depth for s in segs] == [0, 1, 2, 3, 4]
+    assert not any(s.parse_degraded for s in segs)
 
 
-def test_third_level_payload_is_not_expanded_and_is_marked_degraded():
-    cmd = """bash -c "sh -c \\"bash -c 'cat /etc/shadow'\\"" """
-    segs = parse_command(cmd)
-    assert all(s.depth <= 2 for s in segs), [(s.name, s.depth) for s in segs]
-    deepest = [s for s in segs if s.depth == 2]
-    assert deepest, f"expected a depth-2 segment: {[(s.name, s.depth) for s in segs]}"
+def test_fifth_level_payload_is_not_expanded_and_is_marked_degraded():
+    segs = parse_command(_nest_payload("cat /etc/shadow", 5))
+    assert all(s.depth <= 4 for s in segs), [(s.name, s.depth) for s in segs]
+    deepest = [s for s in segs if s.depth == 4]
+    assert deepest, f"expected a depth-4 segment: {[(s.name, s.depth) for s in segs]}"
     assert any(s.parse_degraded for s in deepest), (
         "unexpanded payload at the depth cap must be reported as degraded"
     )
@@ -760,3 +769,126 @@ def test_unfamous_destructive_command_is_structurally_visible():
     assert a.name == b.name == "rm"
     assert b.args == ["important.db"]
     assert "-rf" in a.args
+
+
+# ── every cap names its reason, and a command that is not read whole gets a ──
+# ── strict class ─────────────────────────────────────────────────────────────
+# Each builder below writes an ordinary script at a cap's boundary: at N the
+# script is read whole, at N+1 the cap stops the reading. The segment the cap
+# stops is degraded with the cap's name, and the command classifies as
+# `shell.over_cap` (execute/critical). A non-shell interpreter payload (Python,
+# Node, Perl source read with shell rules) keeps the `high` cap instead.
+
+def _segments_script(n):
+    return "; ".join(f"echo step{i}" for i in range(n))
+
+
+def _tokens_script(n):
+    return "ls " + " ".join(f"f{i}.txt" for i in range(n - 1))
+
+
+def _input_script(n):
+    return "echo " + "x" * (n - 5)
+
+
+def _heredocs_script(n):
+    headers = " ".join(f"<<D{i}" for i in range(n))
+    bodies = "\n".join(f"line {i}\nD{i}" for i in range(n))
+    return f"cat {headers} > notes.txt\n{bodies}"
+
+
+def _depth_script(n):
+    cmd = "echo done"
+    for _ in range(n):
+        cmd = "bash -c " + _shquote(cmd)
+    return cmd
+
+
+def _shquote(s):
+    import shlex
+    return shlex.quote(s)
+
+
+def _caps():
+    from xaidr.scanner.command_parse import _MAX_HEREDOCS_PER_SEGMENT, _MAX_PAYLOAD_DEPTH
+    return [
+        ("segments", _segments_script, _MAX_SEGMENTS),
+        ("tokens", _tokens_script, _MAX_TOKENS_PER_SEGMENT),
+        ("input", _input_script, _MAX_INPUT_CHARS),
+        ("heredoc", _heredocs_script, _MAX_HEREDOCS_PER_SEGMENT),
+        ("payload_depth", _depth_script, _MAX_PAYLOAD_DEPTH),
+    ]
+
+
+@pytest.mark.parametrize("reason,builder,n", _caps(), ids=[c[0] for c in _caps()])
+def test_a_script_at_a_cap_is_read_whole(reason, builder, n):
+    segs = parse_command(builder(n))
+    assert segs and not any(s.parse_degraded for s in segs), (
+        f"{reason}: a script at the cap ({n}) is marked degraded: "
+        f"{[(s.name, s.degraded_reasons) for s in segs if s.parse_degraded][:3]}")
+
+
+@pytest.mark.parametrize("reason,builder,n", _caps(), ids=[c[0] for c in _caps()])
+def test_a_script_past_a_cap_is_degraded_with_the_caps_name(reason, builder, n):
+    segs = parse_command(builder(n + 1))
+    reasons = {r for s in segs for r in getattr(s, "degraded_reasons", [])}
+    assert any(s.parse_degraded for s in segs) and reason in reasons, (
+        f"{reason}: past the cap the segment carries reasons {sorted(reasons)}")
+
+
+@pytest.mark.parametrize("reason,builder,n", _caps(), ids=[c[0] for c in _caps()])
+def test_a_script_past_a_cap_classifies_as_over_cap(reason, builder, n):
+    from xaidr.authz.classifier import classify_command, classify_command_findings
+    from xaidr.authz.classifier import classify_command as cc
+    assert cc(builder(n)) != ("execute", "critical"), f"{reason}: at the cap"
+    assert classify_command(builder(n + 1)) == ("execute", "critical"), (
+        f"{reason}: past the cap the script is classed {classify_command(builder(n + 1))}: "
+        "the commands the cap left unread are not held")
+    rules = {f["rule"]: f for f in classify_command_findings(builder(n + 1))}
+    assert "shell.over_cap" in rules and rules["shell.over_cap"]["score"] >= 0.9, rules
+
+
+def test_an_unbalanced_quote_is_degraded_with_the_reason_quote():
+    segs = parse_command("echo it's here")
+    assert segs[0].parse_degraded and segs[0].degraded_reasons == ["quote"], segs[0]
+
+
+def test_a_quote_in_a_comment_is_read_and_the_next_line_keeps_its_class():
+    from xaidr.authz.classifier import classify_command, classify_command_findings
+    cmd = "rm -rf build/ # don't keep it"
+    assert all(not s.parse_degraded for s in parse_command(cmd)), cmd
+    assert not any(f["rule"] == "shell.over_cap" for f in classify_command_findings(cmd)), (
+        f"{cmd!r}: a quote in a comment is held as an unbalanced one")
+    cmd = "ls # it's a list\nrm -rf /srv/data"
+    assert classify_command(cmd) == ("destructive_filesystem", "critical"), (
+        f"{cmd!r} is classed {classify_command(cmd)}: the command on the line after a "
+        "comment with a quote is not read as a command of its own")
+    assert any(f["rule"] == "destroy.sensitive_path" for f in classify_command_findings(cmd)), (
+        f"{cmd!r}: no finding, so a blocking sensor lets it run")
+
+
+def test_a_non_shell_interpreter_payload_keeps_the_high_cap():
+    from xaidr.authz.classifier import classify_command, classify_command_findings
+    cmd = "python3 -c \"import os;os.system('rm -rf /')\""
+    segs = parse_command(cmd)
+    nested = [s for s in segs if s.nested]
+    assert nested and all("interpreter" in s.degraded_reasons for s in nested), (
+        [(s.name, s.degraded_reasons) for s in nested])
+    assert classify_command(cmd) == ("execute", "high"), classify_command(cmd)
+    assert not any(f["rule"] == "shell.over_cap" for f in classify_command_findings(cmd))
+
+
+def test_a_whole_read_has_no_reason():
+    for cmd in ("git status", "ls -la | grep x", "bash -c 'echo hi'"):
+        assert all(not s.parse_degraded and s.degraded_reasons == []
+                   for s in parse_command(cmd)), cmd
+
+
+def test_ordinary_commands_past_the_cap_end_with_the_last_one_read():
+    """A script of ordinary commands past the segment cap: the segment the cap
+    stops is held, so the command after the cap is never left unread."""
+    from xaidr.authz.classifier import classify
+    script = "\n".join(f"echo line{i}" for i in range(_MAX_SEGMENTS + 5)) + "\nrm -rf /srv/data"
+    assert classify("run_shell", {"command": script}) == ("execute", "critical"), (
+        f"classed {classify('run_shell', {'command': script})}: the command after the "
+        "segment cap is not read and the call is not held")

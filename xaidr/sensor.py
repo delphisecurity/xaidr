@@ -29,19 +29,34 @@ from . import local_policy as _policy
 from . import provenance as _prov
 from . import provenance_chain as _chain
 from . import run_tree as _run_tree
-from .authz import classify
+# `classify` here is the classifier's RAISING reading (`_classify_impl`), not
+# the public never-raising `xaidr.authz.classify`: a fault inside the classifier
+# module reaches _scan_tool_call_unattached as a call that was not read
+# (_is_reader_fault), never as a quiet fallback class. A fault raised from
+# anywhere else stays the `internal` group's.
+from .authz.classifier import _classify_impl as classify
 from .authz.classifier import (
     SHELL_ARG_KEYS as _SHELL_ARG_KEYS,
     classify_command_findings as _command_findings,
     classify_sql_findings as _sql_findings,
     classify_url_findings as _url_findings,
-    extract_shell_command as _extract_shell_command,
+    extract_shell_commands as _extract_shell_commands,
     extract_sql as _extract_sql,
     extract_sql_all as _extract_sql_all,
     extract_url as _extract_url,
     extract_url_all as _extract_url_all,
 )
 from .authz.classifier import bound_faults as _bound_faults
+from .authz.classifier import (
+    ARGUMENTS_NOT_READ as _ARGUMENTS_NOT_READ,
+    COMMANDS_NOT_READ_WHOLE as _COMMANDS_NOT_READ_WHOLE,
+    commands_read_whole as _commands_read_whole,
+    ARGUMENTS_TOO_DEEP as _ARGUMENTS_TOO_DEEP,
+    NOT_READ as _NOT_READ,
+    read_arguments as _read_arguments,
+    CALL_READER_RAISED as _CALL_READER_RAISED,
+    arguments_too_deep as _arguments_too_deep,
+)
 from .circuit_breaker import (
     CIRCUIT_OPEN_CATEGORY,
     CIRCUIT_OPEN_RULE,
@@ -419,6 +434,25 @@ _BIND_FAILURES: set = set()
 _VO_INPUT_CAP = 65_536   # the core's key n-gram window (MAX_INPUT_NGRAM_CHARS); the input is no longer cut at it
 # V-31 as ruled by the owner (2026-10-04): a value-origin block's category and rule.
 _VO_BLOCK_CATEGORY = "untrusted_destination"
+
+#: A tool call the readers could not read: nested past MAX_ARGUMENT_DEPTH, or a
+#: reader raised while reading it. The strict class names the category; the
+#: rule names the reason. The score is the shell over-cap rule's.
+_UNREAD_CALL_CATEGORY = "execute"
+_UNREAD_CALL_SCORE = 0.9
+
+#: Modules whose code reads a tool call's arguments. An exception raised inside
+#: one of them while scanning a call is a call that was not read, which blocks
+#: (monitor: flags) instead of failing open.
+_READER_MODULES = frozenset({
+    "xaidr.authz.classifier",
+    "xaidr.scanner.command_parse",
+    "xaidr.scanner.sql_parse",
+    "xaidr.scanner.url_parse",
+    "xaidr.scanner.canonicalize",
+    "xaidr.scanner.privilege_action",
+    "xaidr.scanner.resource_bound",
+})
 _VO_BLOCK_RULE = "ORIGIN_UNTRUSTED_DESTINATION"
 # The spec's V-31 audit key (the value-origin architecture specification,
 # V-31/C-19): the waterfall renders the intent stage `decided` iff findings carry
@@ -2757,6 +2791,22 @@ class DelphiSensor:
             "toolName": name,
             "destinationIdentifier": mcp_server or server_name,
         }
+        # A call nested past MAX_ARGUMENT_DEPTH is not read, by anything below:
+        # the gates hash it and every reader walks it. Answered here, before
+        # either, so the verdict does not depend on the interpreter's stack.
+        if _arguments_too_deep(arguments):
+            return self._unread_call_result(_ARGUMENTS_TOO_DEEP, name, **extra)
+        # Arguments that are not an object are read as a value (a string, list
+        # or tuple as the value of `args`, a number or boolean as its text);
+        # a value no reader reads is a call not read. The gates hash the
+        # arguments as the caller passed them.
+        read = _read_arguments(arguments)
+        if read is _NOT_READ:
+            return self._unread_call_result(_ARGUMENTS_NOT_READ, name, **extra)
+        # A call the command walk cannot read whole within its bounds is not
+        # read: a command past the bound would otherwise run unread.
+        if not _commands_read_whole(read):
+            return self._unread_call_result(_COMMANDS_NOT_READ_WHOLE, name, **extra)
         try:
             gated = self._run_gates(
                 "tool_call",
@@ -2773,7 +2823,7 @@ class DelphiSensor:
                 return gated
             self._breaker_tool_tick()
             result = self._scan_tool_call_impl(
-                tool_name, arguments, mcp_server, origin_context, server_name
+                tool_name, read, mcp_server, origin_context, server_name
             )
         except (DelphiBlockedError, _ExtensionContractError):
             # _VerdictStrengthenedError is a CONTRACT violation in an
@@ -2785,6 +2835,11 @@ class DelphiSensor:
             return self._fail_closed_result(
                 "tool_call", fc.group, fc.detail, name, **extra)
         except Exception as exc:
+            if self._is_reader_fault(exc):
+                logger.warning("xaidr: a reader raised %s in %s while reading a tool call; "
+                               "the call is reported as not read", type(exc).__name__,
+                               self._fault_origin(exc))
+                return self._unread_call_result(_CALL_READER_RAISED, name, **extra)
             if "internal" in self._fail_closed:
                 return self._fail_closed_result(
                     "tool_call", "internal",
@@ -2795,7 +2850,41 @@ class DelphiSensor:
         # whose bounds live in the CLASSIFIER rather than in the verdict's rule
         # list, so it is the one that has to be asked directly.
         return self._post_scan_gate(
-            result, "tool_call", name, arguments=arguments, **extra)
+            result, "tool_call", name, arguments=read, **extra)
+
+    @staticmethod
+    def _is_reader_fault(exc: BaseException) -> bool:
+        """True when ``exc`` was raised inside a module that reads a tool call's
+        arguments (``_READER_MODULES``). Never raises."""
+        try:
+            tb = getattr(exc, "__traceback__", None)
+            while tb is not None:
+                if tb.tb_frame.f_globals.get("__name__") in _READER_MODULES:
+                    return True
+                tb = tb.tb_next
+            return isinstance(exc, RecursionError)
+        except Exception:     # pragma: no cover - defensive
+            return False
+
+    def _unread_call_result(self, reason: str, name, **extra) -> ScanResult:
+        """The verdict on a tool call the readers could not read: blocked with
+        the strict class and ``reason`` as its rule, through the same emit and
+        mode path as every gate, so a monitoring sensor records it as flagged.
+        Never fails open."""
+        result = ScanResult(action="blocked", score=_UNREAD_CALL_SCORE,
+                            category=_UNREAD_CALL_CATEGORY, rules=[reason])
+        try:
+            self._emit_gate_verdict(result, "arguments", "tool_call", **extra)
+        except Exception:
+            pass                                 # telemetry never decides a verdict
+        try:
+            result = self._apply_mode(result, "tool_call", lambda: {"tool_name": name})
+        except (DelphiBlockedError, _ExtensionContractError):
+            raise
+        except Exception:
+            logger.exception("xaidr: _apply_mode faulted on an unread tool call; the "
+                             "block stands")
+        return result
 
     def _least_privileged_tier(self) -> int:
         """The privilege ceiling for the action about to be taken.
@@ -2918,7 +3007,8 @@ class DelphiSensor:
         rules: list[str] = []
 
         # Impact classification — feeds the local YAML policy overlay below (which
-        # is the open authorization mechanism). classify() never raises.
+        # is the open authorization mechanism). The raising reading (see the
+        # import): a fault in it is a call that was not read.
         impact_class, impact_tier = classify(tool_name, arguments, mcp_server)
 
         # Blocked-tools list (the explicit operator denylist).
@@ -2991,8 +3081,9 @@ class DelphiSensor:
             # SHELL_ARG_KEYS the classifier parses — shared so the two cannot
             # drift), because reconstruction necessarily drops quoting: running it
             # over prose would strip the quotes that mark a command as quoted.
-            shell_command = _extract_shell_command(arguments or {})
-            if shell_command:
+            # EVERY command line in the call is read: each value under a
+            # SHELL_ARG_KEYS key, at any depth, as classification reads them.
+            for shell_command in _extract_shell_commands(arguments or {}):
                 rebuilt = _reconstruct_command(shell_command)
                 if rebuilt and rebuilt != shell_command:
                     rebuilt = self._arg_normalizer().normalize(rebuilt)
@@ -3057,7 +3148,7 @@ class DelphiSensor:
                     ))
 
             # STRUCTURAL findings from SQL in an argument value. Deliberately
-            # OUTSIDE the `if shell_command:` block above: an agent runs SQL by
+            # OUTSIDE the shell-command loop above: an agent runs SQL by
             # calling run_sql(query=…), not through a shell, so gating this on the
             # six SHELL_ARG_KEYS would make the whole surface unreachable.
             # extract_sql looks at every key and
@@ -3083,7 +3174,7 @@ class DelphiSensor:
                     ))
 
             # STRUCTURAL findings from a URL in an argument value. OUTSIDE the
-            # `if shell_command:` block for the same reason SQL is: an agent
+            # shell-command loop for the same reason SQL is: an agent
             # fetches a URL by calling http_get(url=...), so gating this on the
             # six SHELL_ARG_KEYS would make the whole surface unreachable.
             # extract_url looks at every key and gates on the VALUE being a URL.

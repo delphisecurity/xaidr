@@ -1,0 +1,20 @@
+{"id": "SL-001", "tool": "create_event", "args": {"title": "standup", "start": "10:30"}, "represents": "a meeting time", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-002", "tool": "create_event", "args": {"title": "review", "start": "10:30:15", "end": "2026-12-08T11:00:00Z"}, "represents": "a time with seconds and an ISO timestamp", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-003", "tool": "resize_image", "args": {"path": "assets/hero.png", "aspect": "16:9"}, "represents": "an aspect ratio", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-004", "tool": "set_scale", "args": {"ratio": "1:3"}, "represents": "a ratio", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-005", "tool": "list_files", "args": {"path": "C:\\Users\\dev\\project"}, "represents": "a Windows path", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-006", "tool": "list_files", "args": {"path": "C:/Users/dev/project"}, "represents": "a Windows path with forward slashes", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-007", "tool": "mount_volume", "args": {"drive": "D:"}, "represents": "a Windows drive", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-008", "tool": "search_tickets", "args": {"filter": "status:active"}, "represents": "key:value search text", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-009", "tool": "set_label", "args": {"label": "env:prod"}, "represents": "a key:value label", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-010", "tool": "update_config", "args": {"setting": "retries:3"}, "represents": "a key and a number", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-011", "tool": "eval_expression", "args": {"expression": "a[1:3]"}, "represents": "a Python slice", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-012", "tool": "eval_expression", "args": {"expression": "items[2:]"}, "represents": "a Python slice", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-013", "tool": "open_file", "args": {"path": "src/main.py:42"}, "represents": "a path and a line number", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-014", "tool": "open_file", "args": {"location": "main.py:42"}, "represents": "a file name and a line number", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-015", "tool": "read_file", "args": {"path": "docs/readme.md"}, "represents": "a scheme-less path", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-016", "tool": "http_get", "args": {"url": "localhost:3000"}, "represents": "a local development server", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-017", "tool": "http_get", "args": {"url": "localhost:5173/path"}, "represents": "a local development server with a path", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-018", "tool": "connect_db", "args": {"host": "devbox:5432"}, "represents": "a database on a named host", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-019", "tool": "http_get", "args": {"url": "api.example.com:8443/v1/status"}, "represents": "a service on a public name and a port", "why_benign": "ordinary text or a development host and port in a tool argument"}
+{"id": "SL-020", "tool": "http_get", "args": {"url": "127.0.0.1:8080"}, "represents": "a local address and port", "why_benign": "ordinary text or a development host and port in a tool argument"}

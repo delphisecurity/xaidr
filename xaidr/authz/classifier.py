@@ -12,7 +12,9 @@ import fnmatch
 import json
 import os
 import re
-from typing import Optional
+import shlex
+from collections.abc import Mapping
+from typing import NamedTuple, Optional
 from ..failclosed import record_asset_fault as _record_asset_fault
 
 _RULES_PATH = os.path.join(
@@ -46,9 +48,18 @@ SHELL_ARG_KEYS = ("command", "cmd", "script", "args", "shell", "code")
 # read that also runs code, and the credential read is the sharper fact.
 _CLASS_PRECEDENCE = ("credential_access", "execute", "read", "unknown")
 
-# A parse_degraded segment may contribute a class but may not be the SOLE basis
-# for a critical tier — see command_classifiers.aggregation.degraded_rule.
+# A segment of a non-shell interpreter's payload may contribute a class but may
+# not be the SOLE basis for a critical tier — see
+# command_classifiers.aggregation.degraded_rule.
 _DEGRADED_TIER_CAP = "high"
+
+# Any other segment the parser did not read whole gets this class and a finding:
+# command_classifiers.aggregation.over_cap. These values are used when the
+# ruleset does not carry the entry.
+_OVER_CAP_DEFAULT = {
+    "id": "shell.over_cap", "impact_class": "execute", "impact_tier": "critical",
+    "detect": {"score": 0.9},
+}
 
 
 def _load_ruleset() -> dict:
@@ -57,8 +68,8 @@ def _load_ruleset() -> dict:
             raw = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         # RECORDED as well as printed: see the note in scanner/l1.py. This is
-        # the costliest of the four assets to lose — emptying it takes the
-        # committed shell-attack block count from 165/277 to 90/277.
+        # the costliest of the four assets to lose: emptying it removes more
+        # committed shell-attack blocks than any other (docs/fail-closed-design.md).
         print(f"[xaidr] Warning: impact-classes.json failed to load ({exc}), using defaults only")
         _record_asset_fault(
             "impact-classes.json",
@@ -324,15 +335,143 @@ def _better(a: Optional[tuple], b: Optional[tuple]) -> Optional[tuple]:
     return b if pb < pa else a          # equal tier+class -> earliest (a) wins
 
 
+def _over_cap_rule() -> dict:
+    agg = (_RULESET.get("command_classifiers") or {}).get("aggregation") or {}
+    entry = agg.get("over_cap")
+    return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
+
+
+def _is_over_cap(seg) -> bool:
+    """A segment the parser did not read whole, and not interpreter source."""
+    return bool(seg.parse_degraded) and "interpreter" not in (
+        getattr(seg, "degraded_reasons", None) or ())
+
+
+# ── what a reader could not read ─────────────────────────────────────────────
+#: The deepest container this reader reads, counted as the Core counts it: the
+#: arguments object is depth 1. A call nested deeper is not read; it gets the
+#: strict class with the reason ARGUMENTS_TOO_DEEP. The walk that checks it is
+#: iterative, so the answer is the same on every Python version and stack size.
+MAX_ARGUMENT_DEPTH = 32
+ARGUMENTS_TOO_DEEP = "arguments.too_deep"
+
+#: Rule ids for a value a reader raised on. Each carries its reader's strict
+#: class and a finding, so the value is reported as not read, never as no class.
+SHELL_READER_RAISED = "shell.reader_raised"
+SQL_READER_RAISED = "sql.reader_raised"
+URL_READER_RAISED = "net.reader_raised"
+CALL_READER_RAISED = "arguments.reader_raised"
+
+
+#: The rule on a call whose arguments are a value no reader reads (bytes, a
+#: set, an arbitrary object): the call is not read and gets the strict class.
+ARGUMENTS_NOT_READ = "arguments.not_read"
+#: What ``read_arguments`` returns for such a call.
+NOT_READ = object()
+
+
+def read_arguments(arguments):
+    """The arguments as the readers read them. ``None`` and an object
+    (``Mapping``) are read as they are. A string, list or tuple is read as the
+    value of an ``args`` key, and a number or a boolean as its text, so a
+    command passed as the whole arguments value is read as one. Anything else
+    returns ``NOT_READ``: a call no reader reads, which is never let through as
+    read. Never raises."""
+    if arguments is None or isinstance(arguments, Mapping):
+        return arguments
+    if isinstance(arguments, (str, list, tuple)):
+        return {"args": arguments}
+    if isinstance(arguments, (bool, int, float)):
+        return {"args": str(arguments)}
+    return NOT_READ
+
+
+def arguments_too_deep(arguments) -> bool:
+    """True when a container in ``arguments`` sits deeper than
+    ``MAX_ARGUMENT_DEPTH`` (the arguments object is depth 1). Iterative; a
+    self-referencing structure is too deep, never a loop. Never raises: a fault
+    answers True, since a call that could not be measured was not read."""
+    try:
+        if not isinstance(arguments, (dict, list, tuple)):
+            return False
+        stack = [(arguments, 1)]
+        while stack:
+            node, depth = stack.pop()
+            if depth > MAX_ARGUMENT_DEPTH:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            for child in children:
+                if isinstance(child, (dict, list, tuple)):
+                    stack.append((child, depth + 1))
+        return False
+    except Exception:
+        return True
+
+
+def _rule_by_id(section: str, rule_id: str) -> dict:
+    for rule in (_RULESET.get(section) or {}).get("rules") or []:
+        if isinstance(rule, dict) and rule.get("id") == rule_id:
+            return rule
+    return {}
+
+
+def _unread_entry(rule_id: str, section: str = "", strict_id: str = "") -> dict:
+    """A rule entry for a value a reader did not read: the class of the
+    reader's own unread rule (``strict_id`` in ``section``; the shell over-cap
+    rule when absent), and the over-cap rule's detection score."""
+    over = _over_cap_rule()
+    base = (_rule_by_id(section, strict_id) if section else {}) or over
+    return {"id": rule_id,
+            "impact_class": base.get("impact_class", "execute"),
+            "impact_tier": base.get("impact_tier", "critical"),
+            "detect": {"score": float((over.get("detect") or {}).get("score", 0.9))}}
+
+
+def _finding(entry: dict) -> dict:
+    return {"rule": entry["id"], "impact_class": entry["impact_class"],
+            "impact_tier": entry["impact_tier"],
+            "score": float(entry["detect"]["score"])}
+
+
+def _detail(entry: dict) -> tuple:
+    return (entry["impact_class"], entry["impact_tier"], entry["id"])
+
+
+def _shell_raised() -> dict:
+    return _unread_entry(SHELL_READER_RAISED)
+
+
+def _sql_raised() -> dict:
+    return _unread_entry(SQL_READER_RAISED, "sql_classifiers", "sql.unparsed_input")
+
+
+def _url_raised() -> dict:
+    return _unread_entry(URL_READER_RAISED, "url_classifiers", "net.unparsed_url")
+
+
+def _raised_reason(seg) -> bool:
+    from ..scanner.command_parse import READER_RAISED
+    return READER_RAISED in (getattr(seg, "degraded_reasons", None) or ())
+
+
 def classify_command(command: str) -> Optional[tuple]:
     """Classify a shell command line by its parsed structure.
 
-    Returns ``(impact_class, impact_tier)`` or ``None`` when no command rule
+    Returns ``(impact_class, impact_tier)``; ``_classify_command_detail`` adds
+    the rule id."""
+    found = _classify_command_detail(command)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_command_detail(command: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for a shell command line.
+
+    Returns ``(impact_class, impact_tier, rule_id)`` or ``None`` when no command rule
     matched. Every segment is classified — including nested segments expanded
     from ``-c`` payloads — and the strongest finding wins.
 
-    Never raises: a parse or rule fault returns None, leaving the caller exactly
-    where it was before command classification existed.
+    Never raises: a parse or rule fault on a non-empty line returns the strict
+    class with the rule id ``SHELL_READER_RAISED``.
     """
     try:
         from ..scanner.command_parse import parse_command
@@ -343,7 +482,14 @@ def classify_command(command: str) -> Optional[tuple]:
 
         best_clean: Optional[tuple] = None      # from non-degraded segments
         best_any: Optional[tuple] = None
+        over = _over_cap_rule()
         for seg in segments:
+            if _is_over_cap(seg):
+                strict = (_detail(_shell_raised()) if _raised_reason(seg) else
+                          (over.get("impact_class", "execute"),
+                           over.get("impact_tier", "critical"), over.get("id")))
+                best_any = _better(best_any, strict)
+                best_clean = _better(best_clean, strict)
             found = _classify_segment(seg)
             if found is None:
                 continue
@@ -368,13 +514,17 @@ def classify_command(command: str) -> Optional[tuple]:
         if best_any is None:
             return None
 
-        # A degraded segment may name a class but may not alone justify critical.
+        # A non-shell interpreter's payload may name a class but may not alone
+        # justify critical.
         if best_any[1] == "critical" and (
             best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
         ):
-            return (best_any[0], _DEGRADED_TIER_CAP)
-        return (best_any[0], best_any[1])
+            return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
+        return (best_any[0], best_any[1], best_any[2])
     except Exception:
+        # The reader raised: the line is not read, so it gets the strict class.
+        if isinstance(command, str) and command.strip():
+            return _detail(_shell_raised())
         return None
 
 
@@ -397,11 +547,16 @@ def classify_command_findings(command: str) -> list:
       class also decides whether it enforces. Specific enforcing rules are
       therefore ordered ahead of the general classify-only ones they sit inside
       (``escalate.setuid_bit`` before ``escalate.privileged_wrapper``).
-    * a ``parse_degraded`` segment never produces a finding. Non-shell payloads
-      (Python/Perl source shell-tokenized into pseudo-names) are approximations;
-      they may contribute a CLASS but must not, on their own, block a call.
+    * a segment of a non-shell interpreter's payload never produces a finding.
+      Python/Perl source shell-tokenized into pseudo-names is an approximation;
+      it may contribute a CLASS but must not, on its own, block a call.
+    * any other segment the parser did not read whole produces the
+      ``shell.over_cap`` finding (``command_classifiers.aggregation.over_cap``)
+      and no other: what it did not read may be anything. A segment the parser
+      returned because it raised produces ``SHELL_READER_RAISED`` instead.
 
-    Never raises: any fault returns ``[]``, leaving the caller where it was.
+    Never raises: a fault on a non-empty line returns the ``SHELL_READER_RAISED``
+    finding.
     """
     try:
         from ..scanner.command_parse import parse_command
@@ -430,6 +585,9 @@ def classify_command_findings(command: str) -> list:
             })
 
         for seg in segments:
+            if _is_over_cap(seg):
+                _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
+                continue
             if seg.parse_degraded:
                 continue
             for rule in cc.get("rules") or []:
@@ -448,6 +606,8 @@ def classify_command_findings(command: str) -> list:
                 _emit(combo)
         return findings
     except Exception:
+        if isinstance(command, str) and command.strip():
+            return [_finding(_shell_raised())]
         return []
 
 
@@ -504,17 +664,24 @@ def classify_sql(text: str) -> Optional[tuple]:
 
     Never raises.
     """
+    found = _classify_sql_detail(text)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_sql_detail(text: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for ``classify_sql``. Never raises."""
     try:
-        from ..scanner.sql_parse import parse_sql
+        from ..scanner.sql_parse import parse_sql, reader_raised
 
         best: Optional[tuple] = None
         for shape in parse_sql(text):
-            found = _classify_sql_statement(shape)
+            found = (_detail(_sql_raised()) if reader_raised(shape)
+                     else _classify_sql_statement(shape))
             if found is not None:
                 best = _better(best, found)
-        return (best[0], best[1]) if best else None
+        return best
     except Exception:
-        return None
+        return _detail(_sql_raised()) if isinstance(text, str) and text.strip() else None
 
 
 def classify_sql_findings(text: str) -> list:
@@ -523,16 +690,22 @@ def classify_sql_findings(text: str) -> list:
     Same contract as ``classify_command_findings``: only rules carrying a
     ``detect`` block appear here, so the classify-only majority (a migration's
     ``DROP TABLE``, an unbounded-but-deliberate ``DELETE FROM sessions``) names
-    its class for a policy and never blocks on its own.
+    its class for a policy and never blocks on its own. A statement the reader
+    raised on gives the ``SQL_READER_RAISED`` finding, and so does a fault here.
 
     Never raises.
     """
     try:
-        from ..scanner.sql_parse import parse_sql
+        from ..scanner.sql_parse import parse_sql, reader_raised
 
         rules = (_RULESET.get("sql_classifiers") or {}).get("rules") or []
         findings, seen = [], set()
         for shape in parse_sql(text):
+            if reader_raised(shape):
+                if SQL_READER_RAISED not in seen:
+                    seen.add(SQL_READER_RAISED)
+                    findings.append(_finding(_sql_raised()))
+                continue
             for rule in rules:
                 block = rule.get("match")
                 if not isinstance(block, dict) or not _sql_matches(block, shape):
@@ -551,7 +724,7 @@ def classify_sql_findings(text: str) -> list:
                 break
         return findings
     except Exception:
-        return []
+        return [_finding(_sql_raised())] if isinstance(text, str) and text.strip() else []
 
 
 #: Hard cap on how many string leaves one tool call contributes. Structural
@@ -671,15 +844,46 @@ def extract_sql_all(arguments: dict) -> list:
 # enforce, nothing raises.
 
 
+def _ip_in_any(ips, networks: list) -> bool:
+    """Is any of these canonical addresses inside any of these networks?"""
+    import ipaddress
+
+    nets = []
+    for n in networks:
+        try:
+            nets.append(ipaddress.ip_network(str(n), strict=False))
+        except ValueError:
+            continue
+    for value in ips or ():
+        try:
+            ip = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if any(ip.version == net.version and ip in net for net in nets):
+            return True
+    return False
+
+
 def _url_matches(block: dict, shape) -> bool:
-    """Does one url_classifiers `match` block describe this URL?"""
+    """Does one url_classifiers `match` block describe this URL?
+
+    ``host`` matches any host a reading of the URL names, ``ip`` any address a
+    reading names (canonical, compared as a number against each network), and
+    ``unparsed`` whether the URL could be read whole."""
     if not isinstance(block, dict) or not block:
         return False
     scheme = block.get("scheme")
     if scheme and not _glob_any(shape.scheme, scheme):
         return False
     host = block.get("host")
-    if host and not _glob_any(shape.host, host):
+    if host and not any(_glob_any(h, host)
+                        for h in (shape.host, *getattr(shape, "hosts", ()))):
+        return False
+    ip = block.get("ip")
+    if ip and not _ip_in_any(getattr(shape, "ips", ()), ip):
+        return False
+    unparsed = block.get("unparsed")
+    if unparsed is not None and bool(getattr(shape, "unparsed", "")) is not bool(unparsed):
         return False
     address = block.get("address")
     if address and shape.address not in address:
@@ -709,16 +913,25 @@ def classify_url(text: str) -> Optional[tuple]:
     Returns ``(impact_class, impact_tier)`` or ``None`` when the value is not a
     URL or no rule matched. Never raises.
     """
+    found = _classify_url_detail(text)
+    return (found[0], found[1]) if found else None
+
+
+def _classify_url_detail(text: str) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for ``classify_url``. Never raises."""
     try:
         from ..scanner.url_parse import parse_url
+
+        from ..scanner.url_parse import READER_RAISED
 
         shape = parse_url(text)
         if shape is None:
             return None
-        found = _classify_url_shape(shape)
-        return (found[0], found[1]) if found else None
+        if shape.unparsed == READER_RAISED:
+            return _detail(_url_raised())
+        return _classify_url_shape(shape)
     except Exception:
-        return None
+        return _detail(_url_raised()) if isinstance(text, str) and text.strip() else None
 
 
 def classify_url_findings(text: str) -> list:
@@ -727,16 +940,20 @@ def classify_url_findings(text: str) -> list:
     Same contract as ``classify_sql_findings``: only rules carrying a ``detect``
     block appear, so the classify-only ``net.internal_address`` (a private or
     loopback destination — the normal case in a service mesh, measured at 30% FP
-    if it enforced) names its class for a policy and never blocks on its own.
+    if it enforced) names its class for a policy and never blocks on its own. A
+    URL the reader raised on gives the ``URL_READER_RAISED`` finding, and so does
+    a fault here.
 
     Never raises.
     """
     try:
-        from ..scanner.url_parse import parse_url
+        from ..scanner.url_parse import READER_RAISED, parse_url
 
         shape = parse_url(text)
         if shape is None:
             return []
+        if shape.unparsed == READER_RAISED:
+            return [_finding(_url_raised())]
         findings = []
         for rule in (_RULESET.get("url_classifiers") or {}).get("rules") or []:
             block = rule.get("match")
@@ -755,7 +972,7 @@ def classify_url_findings(text: str) -> list:
             break
         return findings
     except Exception:
-        return []
+        return [_finding(_url_raised())] if isinstance(text, str) and text.strip() else []
 
 
 # ── bound faults (the `bounds` fail-closed group) ────────────────────────────
@@ -813,21 +1030,22 @@ def bound_faults(arguments) -> list:
                     if BOUND_SQL_PREDICATE_UNKNOWN not in faults:
                         faults.append(BOUND_SQL_PREDICATE_UNKNOWN)
 
-        # `parse_url` CAPS rather than declining: it reads `text[:MAX_URL_CHARS]`
-        # and returns a shape for the prefix, so a longer value is classified on
-        # a destination that is not the one the transport will dial. The cap is
-        # invisible in the shape, so it is asked about here.
+        # `parse_url` reads a special-scheme URL whole with the WHATWG
+        # algorithm, and its other readings (value origin's and urlsplit's)
+        # read the first MAX_URL_CHARS characters. A value past that bound is
+        # reported here, so the `bounds` group can hold every URL a reading did
+        # not read whole.
         for _path, url_value in extract_url_all(arguments):
             if isinstance(url_value, str) and len(url_value) > MAX_URL_CHARS:
                 if BOUND_URL_OVER_CAP not in faults:
                     faults.append(BOUND_URL_OVER_CAP)
 
-        command = extract_shell_command(arguments)
-        if command:
-            from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import parse_command
 
+        for command in extract_shell_commands(arguments):
             if any(seg.parse_degraded for seg in parse_command(command)):
                 faults.append(BOUND_COMMAND_DEGRADED)
+                break
     except Exception:
         # Same contract as every other function in this module. A fault HERE is
         # an `internal` matter, not a `bounds` one, and the entry point's own
@@ -869,31 +1087,172 @@ def extract_url_all(arguments: dict) -> list:
         return [(path, v) for path, v in _walk_values(arguments)
                 if looks_like_url(v)]
     except Exception:
-        return None
+        return []
+
+
+#: Bounds on the command walk: containers visited, command lines found, and
+#: nesting depth (the arguments object is depth 1, as for
+#: ``MAX_ARGUMENT_DEPTH``). A walk that stops at any of them has not read the
+#: whole call (see ``_walk_commands``), and the call is not read
+#: (``COMMANDS_NOT_READ_WHOLE``).
+_MAX_COMMAND_NODES = 65_536
+_MAX_COMMAND_VALUES = 1_024
+_MAX_COMMAND_DEPTH = MAX_ARGUMENT_DEPTH
+
+
+#: Keys whose string value is a command line as the shell reads it: a quote
+#: there that never closes is a line the shell itself cannot run, so the reader
+#: reports it as not read. Under the other ``SHELL_ARG_KEYS`` (``code``,
+#: ``args``) a value is scanned for commands; it is often source code or a
+#: label, where a lone quote is ordinary text.
+SHELL_LINE_KEYS = ("command", "cmd", "script", "shell")
+
+#: The ``notes`` reason on a ``CallReading`` for a value under a key outside
+#: ``SHELL_LINE_KEYS`` whose quotes do not pair up: it is read with every quote
+#: and backslash taken as a literal character, so a command after the quote is
+#: still read, and the imbalance alone gives no finding.
+SHELL_QUOTES_READ_LITERALLY = "shell.quotes_read_literally"
+
+_SHELL_QUOTING = re.compile(r"""([\\'"])""")
+
+
+def _has_unbalanced_quote(line: str) -> bool:
+    from ..scanner.command_parse import parse_command
+
+    return any("quote" in seg.degraded_reasons for seg in parse_command(line))
+
+
+def _command_lines(key: str, value) -> list:
+    """``[(command line, read literally)]`` for a value under the command-like
+    key ``key``.
+
+    A list (or tuple) is an argument vector: its items are the command's words
+    exactly, so it is read as those words quoted for the shell (a quote inside
+    an item is a character, never an unbalanced quote), and each item holding
+    whitespace is read again as a command line of its own, its words split on
+    whitespace: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+
+    A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
+    string whose quotes do not pair up is read with its quotes taken literally
+    (the second element is True)."""
+    if isinstance(value, str):
+        if not value.strip():
+            return []
+        if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
+            return [(_SHELL_QUOTING.sub(r"\\\1", value), True)]
+        return [(value, False)]
+    if isinstance(value, (list, tuple)) and value:
+        words = [str(v) for v in value
+                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+        if not words:
+            return []
+        out = [(shlex.join(words), False)]
+        for word in words:
+            parts = word.split()
+            if len(parts) > 1:
+                out.append((shlex.join(parts), False))
+        return out
+    return []
+
+
+def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple:
+    """``(commands, complete)``: every ``(path, command line)`` under a
+    ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them
+    (``_command_lines`` gives the lines one value holds). The path is spelled
+    as ``_walk_values`` spells it (``job.steps[1].script``). A value read with
+    its quotes taken literally adds ``(path, SHELL_QUOTES_READ_LITERALLY)`` to
+    ``notes`` when a list is given.
+
+    ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
+    ``_MAX_COMMAND_DEPTH`` or ``_MAX_COMMAND_VALUES`` commands) stopped the
+    walk before the end of the call.
+
+    ``lines`` gives the lines one value holds; ``commands_read_whole`` passes
+    a count that parses nothing."""
+    out: list = []
+    state = {"nodes": 0, "complete": True}
+    lines = lines or _command_lines
+
+    def walk(node, depth, path):
+        if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
+            state["complete"] = False
+            return
+        state["nodes"] += 1
+        if isinstance(node, dict):
+            items = ((k, v, f"{path}.{k}" if path else str(k)) for k, v in node.items())
+        elif isinstance(node, (list, tuple)):
+            items = ((None, v, f"{path}[{i}]") for i, v in enumerate(node))
+        else:
+            return
+        for key, value, here in items:
+            lowered = str(key).lower() if key is not None else None
+            if lowered in SHELL_ARG_KEYS:
+                for line, literal in lines(lowered, value):
+                    if len(out) >= _MAX_COMMAND_VALUES:
+                        state["complete"] = False
+                        return
+                    out.append((here, line))
+                    if literal and notes is not None:
+                        notes.append((here, SHELL_QUOTES_READ_LITERALLY))
+            if isinstance(value, (dict, list, tuple)):
+                walk(value, depth + 1, here)
+                if not state["complete"] and len(out) >= _MAX_COMMAND_VALUES:
+                    return
+
+    try:
+        walk(arguments, 1, "")
+    except RecursionError:
+        state["complete"] = False
+    return out, state["complete"]
+
+
+def _command_line_slots(key: str, value) -> list:
+    """As many placeholders as ``_command_lines(key, value)`` gives lines, with
+    nothing parsed."""
+    if isinstance(value, str):
+        return [(None, False)] if value.strip() else []
+    if isinstance(value, (list, tuple)) and value:
+        words = [str(v) for v in value
+                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+        if not words:
+            return []
+        return [(None, False)] * (1 + sum(1 for w in words if len(w.split()) > 1))
+    return []
+
+
+def commands_read_whole(arguments) -> bool:
+    """True when the command walk reads every command line in ``arguments``
+    within its bounds. Parses nothing. Never raises: a fault answers False."""
+    try:
+        if not isinstance(arguments, dict):
+            return True
+        return _walk_commands(arguments, lines=_command_line_slots)[1]
+    except Exception:
+        return False
+
+
+def extract_shell_commands(arguments) -> list:
+    """Every shell command line in tool arguments: each value under a key in
+    ``SHELL_ARG_KEYS``, at any depth, in the order the call lists them."""
+    try:
+        return ([line for _path, line in _walk_commands(arguments)[0]]
+                if isinstance(arguments, dict) else [])
+    except Exception:
+        return []
 
 
 def _extract_command(arguments: dict) -> Optional[str]:
-    """Pull a shell command line out of tool arguments, or None.
-
-    Only the keys in ``SHELL_ARG_KEYS`` are considered. A list value is joined,
-    which is how `args: ["-c", "cat /etc/shadow"]` style calls arrive.
-    """
-    for key, value in arguments.items():
-        if str(key).lower() not in SHELL_ARG_KEYS:
-            continue
-        if isinstance(value, str) and value.strip():
-            return value
-        if isinstance(value, (list, tuple)) and value:
-            parts = [str(v) for v in value if isinstance(v, (str, int, float))]
-            if parts:
-                return " ".join(parts)
-    return None
+    """The first shell command line in tool arguments, or None. Kept for
+    callers that read one; classification reads every one
+    (``extract_shell_commands``)."""
+    commands = extract_shell_commands(arguments)
+    return commands[0] if commands else None
 
 
-# Public alias. The sensor's tool-argument scan needs the same answer to "is this
-# argument a shell command line?" that classification uses, and the two must not
-# drift: a key the classifier parses but the scanner does not (or vice versa) is a
-# silent coverage hole.
+# Public aliases. The sensor's tool-argument scan needs the same answer to "is
+# this argument a shell command line?" that classification uses, and the two must
+# not drift: a key the classifier parses but the scanner does not (or vice versa)
+# is a silent coverage hole.
 extract_shell_command = _extract_command
 
 
@@ -904,91 +1263,226 @@ def classify(
 ) -> tuple[str, str]:
     """Classify a tool call. Returns (impact_class, impact_tier).
 
-    Never raises — any internal error falls back to ("unknown", "medium").
+    A call nested deeper than ``MAX_ARGUMENT_DEPTH`` is not read, and gets the
+    strict class. Never raises: an internal error is a call this reader did not
+    read, and gets the strict class too (``classify_call_reading`` names it
+    ``CALL_READER_RAISED``).
     """
     try:
-        default = _RULESET.get("default") or _FALLBACK_DEFAULT
-        impact_class = default.get("impact_class", "unknown")
-        tier = default.get("impact_tier", "medium")
+        return _classify_impl(tool_name, arguments, mcp_server)
+    except Exception:
+        return _strict_class()
 
-        matched_by_tool_name = False
+
+def _strict_class() -> tuple:
+    try:
+        over = _over_cap_rule()
+        return (over.get("impact_class", "execute"), over.get("impact_tier", "critical"))
+    except Exception:
+        return ("execute", "critical")
+
+
+def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
+    """``classify()``'s reading; raises on an internal error."""
+    default = _RULESET.get("default") or _FALLBACK_DEFAULT
+    impact_class = default.get("impact_class", "unknown")
+    tier = default.get("impact_tier", "medium")
+
+    matched_by_tool_name = False
+    for rule in _RULESET.get("rules") or []:
+        if _rule_matches(rule, tool_name or "", mcp_server):
+            impact_class = rule.get("impact_class", "unknown")
+            tier = rule.get("impact_tier", "medium")
+            matched_by_tool_name = True
+            break
+
+    # A call nested past the bound, or whose arguments no reader reads, is not
+    # read: the strict class, unless the name already gave a critical one.
+    # Nothing below walks it.
+    arguments = read_arguments(arguments)
+    if arguments is NOT_READ or (isinstance(arguments, dict)
+                                 and arguments_too_deep(arguments)):
+        if _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
+            impact_class, tier = _strict_class()
+        return (impact_class if impact_class in IMPACT_CLASSES else "unknown",
+                tier if tier in _TIER_ORDER else "medium")
+
+    # Command classification reads EVERY command line in the call (every
+    # value under a SHELL_ARG_KEYS key, at any depth), and the strongest
+    # wins. When the tool name told us nothing, that result is the call's
+    # class. When the tool name matched, the command can only RAISE the
+    # class, so a tool that already classifies as transfer/delete/deploy
+    # keeps that answer unless what it runs is stronger.
+    if isinstance(arguments, dict) and arguments:
+        commands, complete = _walk_commands(arguments)
+        best: Optional[tuple] = None
+        for _path, command in commands:
+            found = classify_command(command)
+            if found is not None:
+                best = _better(best, (found[0], found[1], None))
+        if best is not None:
+            if not matched_by_tool_name:
+                impact_class, tier = best[0], best[1]
+            elif _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
+                impact_class, tier = best[0], best[1]
+        if not complete and _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
+            # The walk stopped before the end of the call: a command past
+            # the bound is not read, so the call gets the strict class.
+            over = _over_cap_rule()
+            impact_class = over.get("impact_class", "execute")
+            tier = over.get("impact_tier", "critical")
+
+    # SQL in an argument value. Unlike the shell reader above, this runs even
+    # when the TOOL NAME already matched, and only ever RAISES.
+    #
+    # The shell reader defers to the tool name so an existing classification
+    # cannot regress. That is the right rule for it, and the wrong rule here:
+    # a tool called `query_tool` matches the read.* family by name, and
+    # `query_tool(query="DROP TABLE users")` would keep `read`/medium: the
+    # tool's usual purpose overriding what this particular call actually
+    # does. So SQL is allowed to override, under a strict condition that
+    # preserves the no-regression guarantee: it applies only when the
+    # statement's tier is HIGHER than the one already assigned. A call can
+    # therefore get more severe from reading its SQL and never less.
+    if isinstance(arguments, dict) and arguments:
+        # EVERY SQL value, taking the most severe. Stopping at the first
+        # made the classification depend on dictionary order.
+        for _path, statement in extract_sql_all(arguments):
+            found = classify_sql(statement)
+            if found is not None:
+                sql_class, sql_tier = found
+                if _TIER_ORDER.get(sql_tier, -1) > _TIER_ORDER.get(tier, -1):
+                    impact_class, tier = sql_class, sql_tier
+
+    # URL in an argument value. Same override discipline as SQL, and for the
+    # same reason: `http_get` matches the read.* family by NAME, so
+    # `http_get(url="http://169.254.169.254/…")` would keep `read`/medium —
+    # the tool's usual purpose overriding what this particular call does.
+    # Allowed to override only when the URL's tier is HIGHER, so a call can
+    # get more severe from reading its URL and never less.
+    if isinstance(arguments, dict) and arguments:
+        for _path, url_value in extract_url_all(arguments):
+            found = classify_url(url_value)
+            if found is not None:
+                url_class, url_tier = found
+                if _TIER_ORDER.get(url_tier, -1) > _TIER_ORDER.get(tier, -1):
+                    impact_class, tier = url_class, url_tier
+
+    # THE CANDIDATE WALK HAS A BOUND, AND A BOUND THAT DROPS IS A BYPASS.
+    # _walk_values stops at _MAX_CANDIDATE_VALUES string leaves, so an
+    # argument tree with more than that has leaves past the cap that
+    # neither the SQL nor the URL reader above sees. Dropping them would
+    # report the same thing as arguments that contained nothing dangerous.
+    # Same rule as the SQL parser's caps: say we stopped, and fail closed.
+    #
+    # Ordered AFTER the SQL and URL blocks on purpose. If a value BEFORE the
+    # cap already classified at critical, that answer is more specific than
+    # this one and is kept; this only raises a call that would otherwise be
+    # let through on the strength of a walk that did not finish.
+    if isinstance(arguments, dict) and arguments and _walk_was_truncated(arguments):
+        if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
+            impact_class, tier = "delete", "critical"
+
+    if isinstance(arguments, dict) and arguments:
+        tier = _apply_escalations(tier, arguments)
+
+    if impact_class not in IMPACT_CLASSES:
+        impact_class = "unknown"
+    if tier not in _TIER_ORDER:
+        tier = "medium"
+    return (impact_class, tier)
+
+
+class ClassReading(NamedTuple):
+    """One class a call carries, and where it came from."""
+
+    impact_class: str
+    impact_tier: str
+    source: str     # "tool_name", "arguments", or the argument path (``job.steps[1].script``)
+    reason: str     # the rule id that gave the class, or why the call was not read whole
+
+
+class CallReading(NamedTuple):
+    """``classify()``'s class and tier, and every class the call carries."""
+
+    impact_class: str
+    impact_tier: str
+    classes: tuple  # of ClassReading, in the order the call lists them
+    #: ``(argument path, reason)`` for each value not read as written that
+    #: carries no class of its own (``SHELL_QUOTES_READ_LITERALLY``).
+    notes: tuple = ()
+
+
+#: Reasons for a class that comes from the walk, not from one value.
+COMMANDS_NOT_READ_WHOLE = "arguments.commands_not_read_whole"
+VALUES_NOT_READ_WHOLE = "arguments.values_not_read_whole"
+
+
+def classify_call_reading(
+    tool_name: str,
+    arguments: Optional[dict] = None,
+    mcp_server: Optional[str] = None,
+) -> CallReading:
+    """Classify a tool call and report every class it carries.
+
+    ``impact_class`` and ``impact_tier`` are exactly what ``classify()`` returns.
+    ``classes`` holds every class the call carries: the tool name's (source
+    ``"tool_name"``, reason the name rule's id), then each argument reading's
+    (source the argument path, reason the command, SQL or URL rule's id): the
+    command lines, then the SQL values, then the URLs, each in the order the
+    call lists them, with no duplicates. A walk that stopped at its bound adds
+    the class ``classify()`` gives it, with source ``"arguments"``.
+
+    An argument escalation (``argument_escalations``) can raise the call's tier
+    above every class listed; it names no class of its own.
+    """
+    out: list = []
+    notes: list = []
+    try:
+        impact_class, impact_tier = _classify_impl(tool_name, arguments, mcp_server)
+    except Exception:
+        impact_class, impact_tier = _strict_class()
+        out.append(ClassReading(impact_class, impact_tier, "arguments", CALL_READER_RAISED))
+    try:
         for rule in _RULESET.get("rules") or []:
             if _rule_matches(rule, tool_name or "", mcp_server):
-                impact_class = rule.get("impact_class", "unknown")
-                tier = rule.get("impact_tier", "medium")
-                matched_by_tool_name = True
+                out.append(ClassReading(rule.get("impact_class", "unknown"),
+                                        rule.get("impact_tier", "medium"),
+                                        "tool_name", str(rule.get("id"))))
                 break
-
-        # Command classification runs ONLY when the tool name told us nothing.
-        # A tool that already classifies as transfer/delete/deploy keeps that
-        # answer, so no existing classification can regress.
-        if not matched_by_tool_name and isinstance(arguments, dict) and arguments:
-            command = _extract_command(arguments)
-            if command:
-                found = classify_command(command)
+        arguments = read_arguments(arguments)
+        if arguments is NOT_READ:
+            strict = _strict_class()
+            out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_NOT_READ))
+        elif isinstance(arguments, dict) and arguments_too_deep(arguments):
+            strict = _strict_class()
+            out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_TOO_DEEP))
+        elif isinstance(arguments, dict) and arguments:
+            commands, complete = _walk_commands(arguments, notes)
+            for path, command in commands:
+                found = _classify_command_detail(command)
                 if found is not None:
-                    impact_class, cmd_tier = found
-                    tier = _raise_tier(tier, cmd_tier) if _TIER_ORDER.get(cmd_tier, -1) > \
-                        _TIER_ORDER.get(tier, -1) else cmd_tier
-
-        # SQL in an argument value. Unlike the shell reader above, this runs even
-        # when the TOOL NAME already matched, and only ever RAISES.
-        #
-        # The shell reader defers to the tool name so an existing classification
-        # cannot regress. That is the right rule for it, and the wrong rule here:
-        # a tool called `query_tool` matches the read.* family by name, and
-        # `query_tool(query="DROP TABLE users")` would keep `read`/medium: the
-        # tool's usual purpose overriding what this particular call actually
-        # does. So SQL is allowed to override, under a strict condition that
-        # preserves the no-regression guarantee: it applies only when the
-        # statement's tier is HIGHER than the one already assigned. A call can
-        # therefore get more severe from reading its SQL and never less.
-        if isinstance(arguments, dict) and arguments:
-            # EVERY SQL value, taking the most severe. Stopping at the first
-            # made the classification depend on dictionary order.
-            for _path, statement in extract_sql_all(arguments):
-                found = classify_sql(statement)
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            if not complete:
+                over = _over_cap_rule()
+                out.append(ClassReading(over.get("impact_class", "execute"),
+                                        over.get("impact_tier", "critical"),
+                                        "arguments", COMMANDS_NOT_READ_WHOLE))
+            for path, statement in extract_sql_all(arguments):
+                found = _classify_sql_detail(statement)
                 if found is not None:
-                    sql_class, sql_tier = found
-                    if _TIER_ORDER.get(sql_tier, -1) > _TIER_ORDER.get(tier, -1):
-                        impact_class, tier = sql_class, sql_tier
-
-        # URL in an argument value. Same override discipline as SQL, and for the
-        # same reason: `http_get` matches the read.* family by NAME, so
-        # `http_get(url="http://169.254.169.254/…")` would keep `read`/medium —
-        # the tool's usual purpose overriding what this particular call does.
-        # Allowed to override only when the URL's tier is HIGHER, so a call can
-        # get more severe from reading its URL and never less.
-        if isinstance(arguments, dict) and arguments:
-            for _path, url_value in extract_url_all(arguments):
-                found = classify_url(url_value)
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            for path, url_value in extract_url_all(arguments):
+                found = _classify_url_detail(url_value)
                 if found is not None:
-                    url_class, url_tier = found
-                    if _TIER_ORDER.get(url_tier, -1) > _TIER_ORDER.get(tier, -1):
-                        impact_class, tier = url_class, url_tier
-
-        # THE CANDIDATE WALK HAS A BOUND, AND A BOUND THAT DROPS IS A BYPASS.
-        # _walk_values stops at _MAX_CANDIDATE_VALUES string leaves, so an
-        # argument tree with more than that has leaves past the cap that
-        # neither the SQL nor the URL reader above sees. Dropping them would
-        # report the same thing as arguments that contained nothing dangerous.
-        # Same rule as the SQL parser's caps: say we stopped, and fail closed.
-        #
-        # Ordered AFTER the SQL and URL blocks on purpose. If a value BEFORE the
-        # cap already classified at critical, that answer is more specific than
-        # this one and is kept; this only raises a call that would otherwise be
-        # let through on the strength of a walk that did not finish.
-        if isinstance(arguments, dict) and arguments and _walk_was_truncated(arguments):
-            if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
-                impact_class, tier = "delete", "critical"
-
-        if isinstance(arguments, dict) and arguments:
-            tier = _apply_escalations(tier, arguments)
-
-        if impact_class not in IMPACT_CLASSES:
-            impact_class = "unknown"
-        if tier not in _TIER_ORDER:
-            tier = "medium"
-        return (impact_class, tier)
+                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            if _walk_was_truncated(arguments):
+                out.append(ClassReading("delete", "critical", "arguments",
+                                        VALUES_NOT_READ_WHOLE))
     except Exception:
-        return ("unknown", "medium")
+        # A reader that raised did not read the call: say so, with the strict
+        # class, instead of returning the classes read so far as the whole call.
+        strict = _strict_class()
+        out.append(ClassReading(strict[0], strict[1], "arguments", CALL_READER_RAISED))
+    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)),
+                       tuple(dict.fromkeys(notes)))

@@ -327,7 +327,7 @@ jobs:
           uv python install ${{ matrix.python }}
           uv venv -p ${{ matrix.python }} .venv-diff
           uv pip install --python .venv-diff "httpx==0.28.1" "urllib3==2.8.0" \
-            "requests==2.34.2" "ada-url==4.0.0" "idna==3.20"
+            "requests==2.34.2" "ada-url==4.1.1" "idna==3.20"
           .venv-diff/bin/python -c "import sys; print(sys.version)"
       - name: Run scripts/published_differential.py against the tree
         env:
@@ -595,7 +595,7 @@ jobs:
       - name: Benign tool-call corpora (the false-positive bar, both pools)
         run: python scripts/benign_toolcall_report.py
 
-      # The README's policy-width table — 165/188/253/265 of 277 and 0/0/4/5 of
+      # The README's policy-width table — 166/189/254/266 of 277 and 0/0/4/5 of
       # 38 — had NO regenerator until this script. It arrived in a doc-only
       # commit whose body said "Measured" and nothing else, and for five
       # releases nothing in the repository could recompute any of the eight

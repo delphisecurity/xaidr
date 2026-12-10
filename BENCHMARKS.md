@@ -95,13 +95,14 @@ prints a percentage.
 
 | | denominator | catches |
 |---|---:|---|
-| rules only, tool path | 186 | **165** (88.7%) |
+| rules only, tool path | 186 | **166** (89.2%) |
 | rules only, content path | 186 | **106** (57.0%) |
-| rules only, either path | 186 | **167** (89.8%) |
-| with `nano`, either path | 186 | **172** (92.5%) |
+| rules only, either path | 186 | **168** (90.3%) |
+| with `nano`, either path (measured on xaidr 1.21.0) | 186 | **172** (92.5%) |
 
 **The `nano` row is the whole of what this repository measures about nano's
-detection.** The five it adds are 5 of the 21 `GAP` entries; the other 16 either
+detection.** Measured on xaidr 1.21.0, the five it adds are 5 of the 21 `GAP`
+entries of that release's corpus; the other 16 either
 never reach it or are not recovered, and `intent_metrics.py --nano` names each
 one. Two larger recovery figures published here earlier (23 of 26 on an
 acceptance corpus, and 582 of 595 frame cells) are **withdrawn and superseded**:
@@ -120,8 +121,8 @@ published as one.
 | | n | result |
 |---|---:|---|
 | shell attacks classified | 277 | **267** |
-| shell attacks detected (score > 0) | 277 | **165** |
-| shell attacks blocked | 277 | **165** |
+| shell attacks detected (score > 0) | 277 | **166** |
+| shell attacks blocked | 277 | **166** |
 
 **False positives, same run, same sensor.**
 
@@ -140,7 +141,7 @@ published as one.
 | real benign prompts flagged, `nano` on, onnxruntime ≤ 1.23 | 2000 | **35** (1.75%, Wilson 95% [1.26%, 2.42%]) |
 | real benign prompts flagged, `nano` on, onnxruntime 1.26–1.29 | 2000 | **67** (3.35%, Wilson 95% [2.65%, 4.23%]) |
 
-So the false-block rate to read beside 167 of 186 is **0 of 78** on commands,
+So the false-block rate to read beside 168 of 186 is **0 of 78** on commands,
 **1 of 89** on prose, **0 of 12** on templates and **0 of 38** on ordinary
 DevOps operations. The one prose blocker is named rather than absorbed into a
 percentage, so a second one shows up as a new entry instead of as a rounding
@@ -250,7 +251,7 @@ layer was NOT changed.
 
 Reported by family and not per command, the same discipline the README's
 [Coverage and limitations](README.md#coverage-and-limitations) section follows.
-Read that section for what 167 of 186 does and does not mean — in particular,
+Read that section for what 168 of 186 does and does not mean — in particular,
 which 91 attacks are excluded from that 186 and why.
 
 **What none of these numbers cover.** The corpus is shell commands. It says

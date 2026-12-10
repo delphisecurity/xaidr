@@ -74,11 +74,14 @@ When a corpus for this band is committed to this repository, with a script that
 regenerates the number, a figure is published with its environment attached and
 not before.
 
-**What it does buy, on a corpus you have.** On the shell corpus nano moves the
-catch rate from 167 of 186 to **172 of 186, five commands**. It can only act
+**What it does buy, on a corpus you have.** On the shell corpus, with nano on,
+the catch rate is **172 of 186**, measured on xaidr 1.21.0 with the pinned
+artifacts (`python scripts/intent_metrics.py --nano`); rules alone catch 168 of
+186. It can only act
 where the whole rules pipeline scored 0.0, and it never runs on the tool path,
 which is the path a real agent uses for shell; there it changes nothing at all.
-Of the 21 attacks marked `GAP`, 8 reach nano and it recovers 5. Which 5, and
+On xaidr 1.21.0, of the 21 attacks then marked `GAP`, 8 reach nano and it
+recovers 5. Which 5, and
 which 3 it does not, is printed by
 `python scripts/intent_metrics.py --nano`. Five of 186 is a small return, and
 until the band above is measured here it is the whole measured case for the
@@ -255,7 +258,7 @@ of those.
 nothing about coverage of prompt-shaped attacks (injection, jailbreak, persona
 override), nothing about the A2A path, and nothing about the output boundary;
 those are exercised by other test files and are not reduced to a single number
-here. It also says nothing about your traffic — a corpus is a sample, and 89.8%
+here. It also says nothing about your traffic — a corpus is a sample, and 90.3%
 on this one is a statement about these 186 commands. Separately, the `nano`
 false-positive figure below rests on public benign datasets that a public model
 may have seen: we did not train that model, its authors' statement about their

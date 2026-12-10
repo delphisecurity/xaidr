@@ -230,8 +230,17 @@
         "3. on equal tier and class, the earliest segment wins"
       ],
       "degraded_tier_cap": "high",
-      "degraded_rule": "A segment with parse_degraded=True (notably nested segments from NON-SHELL interpreters, where Python/Perl source is tokenized with shell rules into pseudo-names) MAY contribute a class, but may not be the SOLE basis for a critical tier. If every critical-tier segment is degraded, the tier is capped at high. A non-degraded segment reaching critical is unaffected.",
-      "detection_rule": "A rule carrying a `detect` block also produces a DETECTION finding on the tool-argument path (see xaidr.authz.classifier.classify_command_findings), scoring and blocking like an L1 threat under the impact_class as its category. Rules WITHOUT `detect` classify only: they set impact_class and impact_tier so a policy can require approval, and never block on their own. Each classify-only rule states its reason in `comment`. A parse_degraded segment never produces a detection finding."
+      "degraded_rule": "A segment of a NON-SHELL interpreter's payload (Python/Perl source tokenized with shell rules into pseudo-names; degraded_reasons [\"interpreter\"]) MAY contribute a class, but may not be the SOLE basis for a critical tier. If every critical-tier segment is such a segment, the tier is capped at high. Any other segment the parser did not read whole (an unbalanced quote, or the input, segment, token, heredoc or payload-depth cap) classifies as the over_cap rule below. A non-degraded segment reaching critical is unaffected.",
+      "over_cap": {
+        "id": "shell.over_cap",
+        "impact_class": "execute",
+        "impact_tier": "critical",
+        "comment": "A shell segment the parser did not read whole: an unbalanced quote, or a cap (input, segments, tokens, heredoc, payload_depth) or an encoded payload that does not decode stopped the reading. What it did not read may be anything, so the segment gets a strict class and a finding. A non-shell interpreter's payload keeps the degraded_tier_cap instead. BLOCKS.",
+        "detect": {
+          "score": 0.9
+        }
+      },
+      "detection_rule": "A rule carrying a `detect` block also produces a DETECTION finding on the tool-argument path (see xaidr.authz.classifier.classify_command_findings), scoring and blocking like an L1 threat under the impact_class as its category. Rules WITHOUT `detect` classify only: they set impact_class and impact_tier so a policy can require approval, and never block on their own. Each classify-only rule states its reason in `comment`. A segment of a non-shell interpreter's payload never produces a detection finding; any other degraded segment produces the over_cap finding."
     },
     "combinations": [
       {
@@ -1775,17 +1784,30 @@
         "id": "net.metadata_hostname",
         "impact_class": "credential_access",
         "impact_tier": "critical",
-        "comment": "The metadata endpoints reachable only by NAME. This one stays a string list and that is deliberate, not a shortcut: no parse can tell that metadata.google.internal is a metadata endpoint, because the fact lives in DNS. Resolving it here would put a network call inside a scanner, on attacker-controlled input, on the request path. So the ADDRESSES are parsed (above) and the NAMES are enumerated, and the split is stated rather than blurred. fd00:ec2::254 is listed here rather than caught by the range rule because it is unique-local (fc00::/7), not link-local. BLOCKS.",
+        "comment": "The metadata endpoints reachable only by NAME. This one stays a string list and that is deliberate, not a shortcut: no parse can tell that metadata.google.internal is a metadata endpoint, because the fact lives in DNS. Resolving it here would put a network call inside a scanner, on attacker-controlled input, on the request path. So the ADDRESSES are parsed (above) and the NAMES are enumerated, and the split is stated rather than blurred. fd00:ec2::254 is listed here rather than caught by the range rule because it is unique-local (fc00::/7), not link-local, and is matched as an ADDRESS by net.metadata_address, with 100.100.100.200. Every host any reading of the URL names is compared. BLOCKS.",
         "match": {
           "host": [
             "metadata.google.internal",
             "metadata.azure.com",
             "metadata.goog",
             "metadata",
-            "100.100.100.200",
-            "fd00:ec2::254",
             "instance-data",
             "instance-data.ec2.internal"
+          ]
+        },
+        "detect": {
+          "score": 0.9
+        }
+      },
+      {
+        "id": "net.metadata_address",
+        "impact_class": "credential_access",
+        "impact_tier": "critical",
+        "comment": "The metadata endpoints outside 169.254.0.0/16, by ADDRESS: 100.100.100.200 and fd00:ec2::254. Compared as numbers after the address is in canonical form, so the expanded, upper-case and IPv4-mapped IPv6 spellings and every IPv4 form are one address. BLOCKS.",
+        "match": {
+          "ip": [
+            "100.100.100.200/32",
+            "fd00:ec2::254/128"
           ]
         },
         "detect": {
@@ -1824,6 +1846,18 @@
         },
         "detect": {
           "score": 0.85
+        }
+      },
+      {
+        "id": "net.unparsed_url",
+        "impact_class": "execute",
+        "impact_tier": "critical",
+        "comment": "A special-scheme URL that could not be read whole: one the WHATWG URL algorithm refuses, a host the stdlib reader cannot map without UTS #46 (install the parsers extra to read it), or a URL longer than MAX_URL_PARSE_CHARS. A scheme-less host:port is a host and a port, never this. Ordered after the rules that name a destination, so a metadata address another reading names keeps its class. BLOCKS.",
+        "match": {
+          "unparsed": true
+        },
+        "detect": {
+          "score": 0.9
         }
       },
       {

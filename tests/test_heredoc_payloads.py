@@ -219,9 +219,10 @@ def test_an_unterminated_heredoc_neither_hangs_nor_raises(scan_paths):
 
 
 def test_a_very_large_unterminated_body_stays_bounded(scan_paths):
-    cmd = "bash <<'EOF'\n" + "echo x\n" * 5000
+    from xaidr.scanner.command_parse import _MAX_HEREDOC_LINES, _MAX_SEGMENTS
+    cmd = "bash <<'EOF'\n" + "echo x\n" * (_MAX_HEREDOC_LINES + 900)
     segs = parse_command(cmd)
-    assert len(segs) <= 64
+    assert len(segs) <= _MAX_SEGMENTS
     scan_paths.assert_timed("parsers", ["heredoc-large-unterminated"])
 
 
@@ -384,22 +385,35 @@ def test_a_data_body_past_the_cap_does_not_manufacture_a_finding(n):
     the top level would corrupt.
     """
     r = _run(_many_heredocs(n, payload="rm important.db", at=n - 1))
-    assert r.action == "allowed", (
-        f"{n} heredocs: a data body was read as a command -> {r.action}/{r.score} {r.rules}"
-    )
+    if n <= _MAX_HEREDOCS_PER_SEGMENT:
+        assert r.action == "allowed", (
+            f"{n} heredocs: a data body was read as a command -> {r.action}/{r.score} {r.rules}"
+        )
+    else:
+        # Past the cap the segment is not read whole, and its one finding says
+        # so. The body itself still produces none.
+        assert r.rules == ["shell.over_cap"], (
+            f"{n} heredocs: a data body was read as a command -> {r.action}/{r.score} {r.rules}"
+        )
 
 
 @pytest.mark.parametrize("n", [_MAX_HEREDOCS_PER_SEGMENT,
                                _MAX_HEREDOCS_PER_SEGMENT + 1,
                                _MAX_HEREDOCS_PER_SEGMENT + 4])
 def test_crossing_the_cap_does_not_change_the_impact_class(n):
-    """The cap is a PARSER bound; crossing it must not move the verdict."""
+    """The cap is a PARSER bound. Crossing it gives the segment the strict class
+    of a command not read whole (execute/critical), and never the class of the
+    data body."""
     from xaidr.authz.classifier import classify
 
     cmd = _many_heredocs(n, payload="rm important.db", at=n - 1)
-    assert classify("run_command", {"command": cmd})[0] not in (
-        "destructive_filesystem", "credential_access", "execute"
-    ), f"{n} heredocs: data body conferred a class"
+    found = classify("run_command", {"command": cmd})
+    if n <= _MAX_HEREDOCS_PER_SEGMENT:
+        assert found[0] not in ("destructive_filesystem", "credential_access", "execute"), (
+            f"{n} heredocs: data body conferred a class: {found}")
+    else:
+        assert found == ("execute", "critical"), (
+            f"{n} heredocs: past the cap the segment is not read whole: {found}")
 
 
 def test_the_cap_still_bounds_the_work(scan_paths):

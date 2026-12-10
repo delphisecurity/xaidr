@@ -78,8 +78,8 @@ The only class where the **attacker chooses** whether the site fires.
 | C6 | `l1.py:436-442, 453-460` | `_L1_RULE_SLOW_SEC=1.0` | `LLM04_pathological_pattern` @ **0.65** | **already closed** at the default 0.60 threshold |
 | C7 | `sql_parse.py:86-95, 900-910` | `MAX_SQL_CHARS=20_000`, `MAX_STATEMENTS=32`, `_MAX_TOKENS=20_000` | `_unparsed_shape` → `statement="unparsed"`, matched by `sql.unparsed_input` at **critical, `detect: None`** — classified, never blocked | promote to a detection |
 | C8 | `sql_parse.py:713` `_predicate_state_tokens` | predicate not settleable | `predicate="unknown"` → `sql.unbounded_mutation`, critical, `detect: None` | promote to a detection |
-| C9 | `classifier.py:536, 613-617` | `_MAX_CANDIDATE_VALUES=64`; `RecursionError` on a deep argument tree | the un-walked values are never classified | block |
-| C10 | `command_parse.py:500-507, 548-552, 616-623, 818-823, 137-140` | unbalanced quotes, `_MAX_TOKENS_PER_SEGMENT=512`, `_MAX_INPUT_CHARS=16_384`, `_MAX_PAYLOAD_DEPTH=2`, undecodable base64 | `parse_degraded` — the segment may contribute a class but **never a finding**, and never `critical` | allow a degraded segment to block |
+| C9 | `classifier.py` `_walk_values`, `_walk_commands` | `_MAX_CANDIDATE_VALUES=64` (value walk); `_MAX_COMMAND_NODES=65_536`, `_MAX_COMMAND_VALUES=1_024` (command walk); depth past `MAX_ARGUMENT_DEPTH` | the value walk's un-walked values are never classified; a call past a command-walk bound is blocked as `arguments.commands_not_read_whole` | block |
+| C10 | `command_parse.py` bounds | unbalanced quotes, `_MAX_TOKENS_PER_SEGMENT=4_096`, `_MAX_INPUT_CHARS=65_536`, `_MAX_PAYLOAD_DEPTH=4`, undecodable base64 | `parse_degraded` with the reason named; outside a non-shell interpreter's payload the segment gets `shell.over_cap`, execute/critical, a finding at 0.9 | closed |
 | C11 | `url_parse.py:196, 249-251` | `MAX_URL_CHARS=4_000`; any parse fault | `None` — the value is not a URL as far as the scanner is concerned | block |
 | C12 | `sensor.py:1678-1683, 3159-3165`, `_a2a_detect.py:145-149` | `json.loads` raises (incl. `RecursionError`) at depth | `body=None`; scanned as **raw text**, structural layer never runs | block |
 | C13 | `sensor.py:403-410` | `json.dumps` fails on the argument tree | `repr`, then `"<unrenderable-arguments>"` | block |
@@ -471,7 +471,7 @@ a headline number, and the group ships with that stated.
 ### What fail-open costs today, for contrast
 
 G1 has no benign cost, so the only honest way to price it is the detection it
-loses when it fires. Per asset, emptied one at a time:
+loses when it fires. Per asset, emptied one at a time (measured on 1.21.0):
 
 ```
                         shell.attacks   heldout.attacks   asi.attacks
