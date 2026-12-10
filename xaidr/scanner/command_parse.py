@@ -425,6 +425,11 @@ def _parse_impl(
 
     out: List[ParsedCommand] = []
     split = _split_segments(text)
+    # after[i]: a segment holding a command follows segment i. Computed once, so
+    # the cap check below does not rescan the rest of the line per segment.
+    after = [False] * len(split)
+    for k in range(len(split) - 2, -1, -1):
+        after[k] = after[k + 1] or bool(split[k + 1][1].strip())
     for index, (sep, raw_segment, heredocs, split_reason) in enumerate(split):
         if not raw_segment.strip():
             continue
@@ -456,7 +461,7 @@ def _parse_impl(
         # carry both forms (`python -c 'x' <<EOF`), so both are expanded.
         out.extend(_expand_payload(parsed, depth))
         out.extend(_expand_heredoc(parsed, depth))
-        more = any(r.strip() for _s, r, _h, _d in split[index + 1:])
+        more = after[index]
         if len(out) > _MAX_SEGMENTS or (len(out) == _MAX_SEGMENTS and more):
             # Segments past the cap are not read: the last one kept says so.
             del out[_MAX_SEGMENTS:]
@@ -862,16 +867,88 @@ def _match_separator(text: str, i: int) -> str:
     return ""
 
 
+_TOKEN_SPACE = " \t\r\n"
+
+
+def _posix_split(s: str) -> List[str]:
+    """``shlex.split(s, comments=False, posix=True)``, in time linear in ``s``.
+
+    The same state machine as ``shlex.shlex.read_token`` in POSIX mode with
+    ``whitespace_split``: whitespace separates words; ``'`` quotes everything up
+    to the next ``'``; ``"`` quotes up to the next ``"``, inside which a
+    backslash escapes only ``"`` and ``\\``; outside quotes a backslash escapes
+    the next character. ``shlex`` builds each token by string concatenation on an
+    attribute, which copies the token per character: quadratic in one word's
+    length. This keeps the characters in a list. Raises ``ValueError`` with
+    ``shlex``'s messages where it does. ``tests/test_shell_tokenizer.py`` pins it
+    to ``shlex.split`` by a differential."""
+    out: List[str] = []
+    buf: List[str] = []
+    quoted = False
+    state = " "
+    esc_state = " "
+    i, n = 0, len(s)
+    while True:
+        c = s[i] if i < n else ""
+        i += 1
+        if state == " ":
+            if not c:
+                break
+            if c in _TOKEN_SPACE:
+                continue
+            if c == "\\":
+                esc_state, state = "a", "\\"
+            elif c in "'\"":
+                state = c
+            else:
+                buf.append(c)
+                state = "a"
+        elif state in "'\"":
+            quoted = True
+            if not c:
+                raise ValueError("No closing quotation")
+            if c == state:
+                state = "a"
+            elif c == "\\" and state == '"':
+                esc_state, state = state, "\\"
+            else:
+                buf.append(c)
+        elif state == "\\":
+            if not c:
+                raise ValueError("No escaped character")
+            if esc_state in "'\"" and c != esc_state and c != "\\":
+                buf.append("\\")
+            buf.append(c)
+            state = esc_state
+        else:                                   # "a": inside a word
+            if not c:
+                break
+            if c in _TOKEN_SPACE:
+                if buf or quoted:
+                    out.append("".join(buf))
+                buf, quoted, state = [], False, " "
+                continue
+            if c in "'\"":
+                state = c
+            elif c == "\\":
+                esc_state, state = "a", "\\"
+            else:
+                buf.append(c)
+    if buf or quoted:
+        out.append("".join(buf))
+    return out
+
+
 def _tokenize(segment: str) -> tuple[List[str], bool]:
     """Tokenize one segment. Returns (tokens, degraded).
 
-    ``shlex.split`` raises ``ValueError("No closing quotation")`` on unbalanced
+    ``_posix_split`` raises ``ValueError("No closing quotation")`` on unbalanced
     quotes — a shape an attacker can produce trivially, so it is caught rather
     than propagated. The fallback is a plain whitespace split, which keeps the
     command inspectable at reduced fidelity.
     """
     try:
-        return shlex.split(segment, comments=False, posix=True), False
+        return _posix_split(segment), False
     except ValueError:
         return segment.split(), True
     except Exception:
