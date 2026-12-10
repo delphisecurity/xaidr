@@ -162,11 +162,11 @@ _HEREDOC_HEADER = re.compile(r"<<(-?)\s*(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_][A-Z
 # count and the number of heredocs on one line are capped; overrunning either
 # marks the parse degraded rather than truncating silently.
 #
-# 8 is generous by a wide margin. Surveyed across 634 shell scripts and
+# 16 is generous by a wide margin. Surveyed across 634 shell scripts and
 # shell-shebang executables on a developer machine — 908 command lines carrying
 # a heredoc — the maximum on any single command was ONE, and the 421-command
 # corpus contains exactly one heredoc, also singular. Two on a line
-# (`diff <<A <<B`) is already exotic; nine is not a shape legitimate tooling
+# (`diff <<A <<B`) is already exotic; seventeen is not a shape legitimate tooling
 # produces, which is why the overflow path optimises for not manufacturing
 # structure rather than for parsing it.
 _MAX_HEREDOC_LINES = 4_096
@@ -704,6 +704,11 @@ def _split_segments(text: str) -> List[tuple]:
     # cap followed one. A command after that separator is a command not read on
     # its own, so the segment is degraded with the reason `segments`.
     has_text = capped_sep = False
+    # True where a word may start: at the beginning, and after unquoted
+    # whitespace or a separator. A `#` there begins a comment (see
+    # _comment_end), which runs to the end of its line and is kept in the
+    # segment as text, with no quote, escape, heredoc or separator read in it.
+    word_start = True
     i = 0
     n = len(text)
     while i < n:
@@ -711,6 +716,13 @@ def _split_segments(text: str) -> List[tuple]:
         if (capped_sep and seg_degraded != "segments" and not ch.isspace()
                 and not _match_separator(text, i)):
             seg_degraded = "segments"
+        if not quote and ch == "#" and word_start:
+            end = _comment_end(text, i)
+            has_text = True
+            buf.append(text[i:end])
+            i = end
+            word_start = False
+            continue
         if quote:
             buf.append(ch)
             # A backslash escape inside double quotes consumes the next char.
@@ -725,11 +737,13 @@ def _split_segments(text: str) -> List[tuple]:
         if ch in ("'", '"'):
             quote = ch
             has_text = True
+            word_start = False
             buf.append(ch)
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
             has_text = True
+            word_start = False
             buf.append(ch)
             buf.append(text[i + 1])
             i += 2
@@ -774,6 +788,7 @@ def _split_segments(text: str) -> List[tuple]:
                 # extraction still records a `read` redirect for it.
                 buf.append(text[i:m.end()])
                 i = m.end()
+                word_start = False
                 continue
         # End of the header line: consume every pending body, in the order the
         # headers appeared, before this newline is allowed to split a segment.
@@ -793,6 +808,7 @@ def _split_segments(text: str) -> List[tuple]:
                 hd["terminated"] = terminated
                 seg_heredocs.append(hd)
             pending_heredocs = []
+            word_start = True
             # The header line is complete; close the segment here as the plain
             # newline path would have.
             if len(segments) < _MAX_SEGMENTS - 1:
@@ -814,20 +830,32 @@ def _split_segments(text: str) -> List[tuple]:
             seg_heredocs = []
             seg_degraded = ""
             has_text = False
+            word_start = True
             pending_sep = sep
             i += len(sep)
             continue
         if sep and has_text:
             capped_sep = True
+            word_start = True
             buf.append(sep)
             i += len(sep)
             continue
         if not ch.isspace():
             has_text = True
+        word_start = ch.isspace()
         buf.append(ch)
         i += 1
     segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
     return segments
+
+
+def _comment_end(text: str, start: int) -> int:
+    """The index just past a comment that begins at ``start``: the next newline
+    or carriage return, which is not part of it. Nothing inside is read as
+    shell syntax, so a backslash before the newline does not continue the
+    comment onto the next line."""
+    ends = [j for j in (text.find("\n", start), text.find("\r", start)) if j != -1]
+    return min(ends) if ends else len(text)
 
 
 def _consume_heredoc_body(text: str, start: int, delim: str, strip_tabs: bool):
@@ -878,7 +906,7 @@ def _match_separator(text: str, i: int) -> str:
 _TOKEN_SPACE = " \t\r\n"
 
 
-def _posix_split(s: str) -> List[str]:
+def _posix_split(s: str, comments: bool = False) -> List[str]:
     """``shlex.split(s, comments=False, posix=True)``, in time linear in ``s``.
 
     The same state machine as ``shlex.shlex.read_token`` in POSIX mode with
@@ -889,7 +917,11 @@ def _posix_split(s: str) -> List[str]:
     attribute, which copies the token per character: quadratic in one word's
     length. This keeps the characters in a list. Raises ``ValueError`` with
     ``shlex``'s messages where it does. ``tests/test_shell_tokenizer.py`` pins it
-    to ``shlex.split`` by a differential."""
+    to ``shlex.split`` by a differential.
+
+    With ``comments``, a ``#`` where a word starts begins a comment that runs to
+    the end of its line: its text is read as words split on whitespace, with no
+    quote or escape read in it, so a quote there is not an unbalanced one."""
     out: List[str] = []
     buf: List[str] = []
     quoted = False
@@ -903,6 +935,11 @@ def _posix_split(s: str) -> List[str]:
             if not c:
                 break
             if c in _TOKEN_SPACE:
+                continue
+            if c == "#" and comments:
+                end = _comment_end(s, i - 1)
+                out.extend(s[i - 1:end].split())
+                i = end
                 continue
             if c == "\\":
                 esc_state, state = "a", "\\"
@@ -956,7 +993,7 @@ def _tokenize(segment: str) -> tuple[List[str], bool]:
     command inspectable at reduced fidelity.
     """
     try:
-        return _posix_split(segment), False
+        return _posix_split(segment, comments=True), False
     except ValueError:
         return segment.split(), True
     except Exception:

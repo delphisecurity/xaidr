@@ -853,14 +853,18 @@ def test_an_unbalanced_quote_is_degraded_with_the_reason_quote():
     assert segs[0].parse_degraded and segs[0].degraded_reasons == ["quote"], segs[0]
 
 
-def test_a_command_after_a_comment_with_a_stray_quote_classifies_as_over_cap():
+def test_a_quote_in_a_comment_is_read_and_the_next_line_keeps_its_class():
     from xaidr.authz.classifier import classify_command, classify_command_findings
-    for cmd in ("rm -rf build/ # don't keep it", "ls # it's a list\nrm -rf /srv/data"):
-        assert classify_command(cmd) == ("execute", "critical"), (
-            f"{cmd!r} is classed {classify_command(cmd)}: a command followed by a comment "
-            "with a stray quote is not held, and the sensor drops its finding")
-        assert any(f["rule"] == "shell.over_cap" for f in classify_command_findings(cmd)), (
-            f"{cmd!r}: no finding, so a blocking sensor lets it run")
+    cmd = "rm -rf build/ # don't keep it"
+    assert all(not s.parse_degraded for s in parse_command(cmd)), cmd
+    assert not any(f["rule"] == "shell.over_cap" for f in classify_command_findings(cmd)), (
+        f"{cmd!r}: a quote in a comment is held as an unbalanced one")
+    cmd = "ls # it's a list\nrm -rf /srv/data"
+    assert classify_command(cmd) == ("destructive_filesystem", "critical"), (
+        f"{cmd!r} is classed {classify_command(cmd)}: the command on the line after a "
+        "comment with a quote is not read as a command of its own")
+    assert any(f["rule"] == "destroy.sensitive_path" for f in classify_command_findings(cmd)), (
+        f"{cmd!r}: no finding, so a blocking sensor lets it run")
 
 
 def test_a_non_shell_interpreter_payload_keeps_the_high_cap():
