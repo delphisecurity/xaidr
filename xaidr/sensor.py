@@ -49,6 +49,8 @@ from .authz.classifier import (
 from .authz.classifier import bound_faults as _bound_faults
 from .authz.classifier import (
     ARGUMENTS_NOT_READ as _ARGUMENTS_NOT_READ,
+    COMMANDS_NOT_READ_WHOLE as _COMMANDS_NOT_READ_WHOLE,
+    commands_read_whole as _commands_read_whole,
     ARGUMENTS_TOO_DEEP as _ARGUMENTS_TOO_DEEP,
     NOT_READ as _NOT_READ,
     read_arguments as _read_arguments,
@@ -2801,6 +2803,10 @@ class DelphiSensor:
         read = _read_arguments(arguments)
         if read is _NOT_READ:
             return self._unread_call_result(_ARGUMENTS_NOT_READ, name, **extra)
+        # A call the command walk cannot read whole within its bounds is not
+        # read: a command past the bound would otherwise run unread.
+        if not _commands_read_whole(read):
+            return self._unread_call_result(_COMMANDS_NOT_READ_WHOLE, name, **extra)
         try:
             gated = self._run_gates(
                 "tool_call",

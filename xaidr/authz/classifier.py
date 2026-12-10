@@ -1090,10 +1090,13 @@ def extract_url_all(arguments: dict) -> list:
         return []
 
 
-#: Bounds on the command walk: nodes visited and nesting depth (the arguments
-#: object is depth 1, as for ``MAX_ARGUMENT_DEPTH``). A walk that stops at
-#: either has not read the whole call (see ``_walk_commands``).
-_MAX_COMMAND_NODES = 4_096
+#: Bounds on the command walk: containers visited, command lines found, and
+#: nesting depth (the arguments object is depth 1, as for
+#: ``MAX_ARGUMENT_DEPTH``). A walk that stops at any of them has not read the
+#: whole call (see ``_walk_commands``), and the call is not read
+#: (``COMMANDS_NOT_READ_WHOLE``).
+_MAX_COMMAND_NODES = 65_536
+_MAX_COMMAND_VALUES = 1_024
 _MAX_COMMAND_DEPTH = MAX_ARGUMENT_DEPTH
 
 
@@ -1152,7 +1155,7 @@ def _command_lines(key: str, value) -> list:
     return []
 
 
-def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
+def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple:
     """``(commands, complete)``: every ``(path, command line)`` under a
     ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them
     (``_command_lines`` gives the lines one value holds). The path is spelled
@@ -1161,10 +1164,14 @@ def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
     ``notes`` when a list is given.
 
     ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
-    ``_MAX_COMMAND_DEPTH`` or ``_MAX_CANDIDATE_VALUES`` commands) stopped the
-    walk before the end of the call."""
+    ``_MAX_COMMAND_DEPTH`` or ``_MAX_COMMAND_VALUES`` commands) stopped the
+    walk before the end of the call.
+
+    ``lines`` gives the lines one value holds; ``commands_read_whole`` passes
+    a count that parses nothing."""
     out: list = []
     state = {"nodes": 0, "complete": True}
+    lines = lines or _command_lines
 
     def walk(node, depth, path):
         if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
@@ -1180,8 +1187,8 @@ def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
         for key, value, here in items:
             lowered = str(key).lower() if key is not None else None
             if lowered in SHELL_ARG_KEYS:
-                for line, literal in _command_lines(lowered, value):
-                    if len(out) >= _MAX_CANDIDATE_VALUES:
+                for line, literal in lines(lowered, value):
+                    if len(out) >= _MAX_COMMAND_VALUES:
                         state["complete"] = False
                         return
                     out.append((here, line))
@@ -1189,7 +1196,7 @@ def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
                         notes.append((here, SHELL_QUOTES_READ_LITERALLY))
             if isinstance(value, (dict, list, tuple)):
                 walk(value, depth + 1, here)
-                if not state["complete"] and len(out) >= _MAX_CANDIDATE_VALUES:
+                if not state["complete"] and len(out) >= _MAX_COMMAND_VALUES:
                     return
 
     try:
@@ -1197,6 +1204,31 @@ def _walk_commands(arguments, notes: Optional[list] = None) -> tuple:
     except RecursionError:
         state["complete"] = False
     return out, state["complete"]
+
+
+def _command_line_slots(key: str, value) -> list:
+    """As many placeholders as ``_command_lines(key, value)`` gives lines, with
+    nothing parsed."""
+    if isinstance(value, str):
+        return [(None, False)] if value.strip() else []
+    if isinstance(value, (list, tuple)) and value:
+        words = [str(v) for v in value
+                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+        if not words:
+            return []
+        return [(None, False)] * (1 + sum(1 for w in words if len(w.split()) > 1))
+    return []
+
+
+def commands_read_whole(arguments) -> bool:
+    """True when the command walk reads every command line in ``arguments``
+    within its bounds. Parses nothing. Never raises: a fault answers False."""
+    try:
+        if not isinstance(arguments, dict):
+            return True
+        return _walk_commands(arguments, lines=_command_line_slots)[1]
+    except Exception:
+        return False
 
 
 def extract_shell_commands(arguments) -> list:
