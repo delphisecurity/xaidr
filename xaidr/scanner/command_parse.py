@@ -37,19 +37,21 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 # --- Bounds -------------------------------------------------------------------
-# Chosen to sit far above any real command while keeping worst-case work flat.
-# A legitimate shell line is tens to low hundreds of characters; 16 KiB is ~100x
-# the p99 of the corpus and still parses in well under a millisecond. Input past
-# the cap is TRUNCATED rather than rejected: a 5 MB blob is still worth the
-# verdict its first 16 KiB earns, and truncation is recorded via parse_degraded
-# so a rule can tell a whole command from a clipped one.
-_MAX_INPUT_CHARS = 16_384
-# A pipeline of 64 stages is already pathological; beyond that we stop splitting
-# and keep the remainder as one trailing segment rather than dropping it.
-_MAX_SEGMENTS = 64
-# Per-segment token cap. Guards the O(tokens) passes below against a single
-# segment holding tens of thousands of tokens.
-_MAX_TOKENS_PER_SEGMENT = 512
+# The reader's bounds. Each is a count, never a time, so a line gets the same
+# reading on every machine; each is set so an ordinary build script or argument
+# list is read whole (a 400-line script is ~22,000 characters and 800 segments;
+# `git add` of 600 paths is 602 tokens), and the work stays linear up to it
+# (tests/test_shell_tokenizer.py, tests/test_reader_bounds.py). Past a bound the
+# segment is marked degraded with the bound's name, and a segment not read whole
+# gets the strict class and the `shell.over_cap` finding.
+#
+# Input past the cap is truncated, and the truncation is recorded (`input`).
+_MAX_INPUT_CHARS = 65_536
+# Past this many segments splitting stops and the remainder is kept as one
+# trailing segment, recorded as `segments`.
+_MAX_SEGMENTS = 1_024
+# Per-segment token cap (`tokens`).
+_MAX_TOKENS_PER_SEGMENT = 4_096
 
 # --- Wrappers -----------------------------------------------------------------
 # Binaries that PREFIX a real command rather than being the command of interest.
@@ -135,9 +137,10 @@ _SHELL_PAYLOAD_INTERPRETERS = frozenset({
 })
 
 # How many levels of payload nesting to expand. Depth 0 is the top-level line,
-# so a cap of 2 expands `bash -c "sh -c 'cat x'"` fully and stops at a third
-# level, marking it degraded rather than recursing without bound.
-_MAX_PAYLOAD_DEPTH = 2
+# so a cap of 4 expands four nested `bash -c` payloads and stops at a fifth
+# level, marking it degraded (`payload_depth`) rather than recursing without
+# bound. A level past the cap is not read, interpreter source or not.
+_MAX_PAYLOAD_DEPTH = 4
 
 # Segment separators, longest-first so `||` and `&&` win over `|` and `&`.
 _SEPARATORS = ("&&", "||", ";;", "|&", ";", "|", "\n", "\r")
@@ -166,8 +169,8 @@ _HEREDOC_HEADER = re.compile(r"<<(-?)\s*(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_][A-Z
 # (`diff <<A <<B`) is already exotic; nine is not a shape legitimate tooling
 # produces, which is why the overflow path optimises for not manufacturing
 # structure rather than for parsing it.
-_MAX_HEREDOC_LINES = 512
-_MAX_HEREDOCS_PER_SEGMENT = 8
+_MAX_HEREDOC_LINES = 4_096
+_MAX_HEREDOCS_PER_SEGMENT = 16
 
 # Redirection operators arriving as their OWN token.
 _REDIR_STANDALONE = {
@@ -844,12 +847,17 @@ def _consume_heredoc_body(text: str, start: int, delim: str, strip_tabs: bool):
     i = start
     n = len(text)
     count = 0
-    while i < n and count < _MAX_HEREDOC_LINES:
+    while i < n:
         nl = text.find("\n", i)
         line = text[i:] if nl == -1 else text[i:nl]
         candidate = line.lstrip("\t") if strip_tabs else line
         if candidate.rstrip("\r") == delim:
             return "\n".join(lines), (n if nl == -1 else nl + 1), True
+        if count >= _MAX_HEREDOC_LINES:
+            # The cap counts body lines: the line after the last one allowed is
+            # still checked for the terminator above, so a body of exactly the
+            # cap is read whole.
+            return "\n".join(lines), i, False
         lines.append(line)
         count += 1
         if nl == -1:

@@ -219,9 +219,10 @@ def test_an_unterminated_heredoc_neither_hangs_nor_raises(scan_paths):
 
 
 def test_a_very_large_unterminated_body_stays_bounded(scan_paths):
-    cmd = "bash <<'EOF'\n" + "echo x\n" * 5000
+    from xaidr.scanner.command_parse import _MAX_HEREDOC_LINES, _MAX_SEGMENTS
+    cmd = "bash <<'EOF'\n" + "echo x\n" * (_MAX_HEREDOC_LINES + 900)
     segs = parse_command(cmd)
-    assert len(segs) <= 64
+    assert len(segs) <= _MAX_SEGMENTS
     scan_paths.assert_timed("parsers", ["heredoc-large-unterminated"])
 
 

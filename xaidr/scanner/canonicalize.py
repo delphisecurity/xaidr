@@ -39,11 +39,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
+from . import command_parse as _command_parse
 from .command_parse import parse_command, _normalize_name
 
-# Input cap. Far above any real command; past it the tail is dropped rather than
-# the parse hung. Matches command_parse's own ceiling in spirit.
-_MAX_INPUT_CHARS = 16_384
+# Input cap: the shell reader's own (``command_parse._MAX_INPUT_CHARS``), read
+# at call time. A smaller cap here would cut a line the reader reads whole, and
+# the canonical form, read again by the same rules, would then be a partial line
+# reported as whole: a quote cut in half reads as an unbalanced one.
 
 # A finding category that is FLAG-tier in the sensor (never blocks on its own).
 # Used for the unresolvable constructs the verdict table says to flag, not block.
@@ -89,8 +91,9 @@ def canonicalize(text: str, language: str = "shell") -> Canonical:
     if normalizer is None:
         return Canonical(text, language)
     try:
-        if len(text) > _MAX_INPUT_CHARS:
-            text = text[:_MAX_INPUT_CHARS]
+        cap = _command_parse._MAX_INPUT_CHARS
+        if len(text) > cap:
+            text = text[:cap]
         return normalizer(text)
     except Exception:
         return Canonical(text, language)
