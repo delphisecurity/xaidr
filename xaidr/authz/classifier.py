@@ -371,18 +371,105 @@ NOT_READ = object()
 
 
 def read_arguments(arguments):
-    """The arguments as the readers read them. ``None`` (a call with no
-    arguments) and an object (``Mapping``) are read as they are. A string, list
-    or tuple is read as the value of an ``args`` key, so a command passed as the
-    whole arguments value is read as one. Anything else, a number and a boolean
-    included, returns ``NOT_READ``: a call no reader reads, which is never let
-    through as read (Ani, 10 Dec 2026, answer 28: "A number, boolean or null as
-    arguments blocks in both engines"). Never raises."""
-    if arguments is None or isinstance(arguments, Mapping):
-        return arguments
+    """The arguments as the readers read them. ``None`` is a call with no
+    arguments. Any ``Mapping`` is read as a dictionary, at the top level and at
+    every depth (:func:`as_dicts`). A string, list or tuple is read as the value
+    of an ``args`` key, so a command passed as the whole arguments value is read
+    as one. Anything else, a number and a boolean included, returns
+    ``NOT_READ``: a call no reader reads, which is never let through as read.
+    Never raises."""
+    if arguments is None:
+        return None
+    if isinstance(arguments, Mapping):
+        return as_dicts(arguments)
     if isinstance(arguments, (str, list, tuple)):
-        return {"args": arguments}
+        return {"args": as_dicts(arguments)}
     return NOT_READ
+
+
+def as_dicts(value):
+    """``value`` with every ``Mapping`` in it, at the top level and nested in
+    dictionaries, lists and tuples, read as a ``dict``. Returns ``value`` itself
+    when it holds no ``Mapping`` that is not a ``dict``. Iterative; containers
+    deeper than ``MAX_ARGUMENT_DEPTH + 1`` are left as they are, since a call
+    with a container that deep is not read (:func:`arguments_too_deep`)."""
+    if not _holds_other_mapping(value):
+        return value
+    root: list = [None]
+    stack = [(value, root, 0, 1)]
+    while stack:
+        node, parent, slot, depth = stack.pop()
+        if depth > MAX_ARGUMENT_DEPTH + 1 or not isinstance(node, (Mapping, list, tuple)):
+            parent[slot] = node
+            continue
+        if isinstance(node, Mapping):
+            keys = list(node.keys())
+            vals = [None] * len(keys)
+            for k, key in enumerate(keys):
+                stack.append((node[key], vals, k, depth + 1))
+            parent[slot] = _Rebuild(dict, keys, vals)
+        else:
+            vals = [None] * len(node)
+            for k, child in enumerate(node):
+                stack.append((child, vals, k, depth + 1))
+            parent[slot] = _Rebuild(type(node) if type(node) in (list, tuple) else list,
+                                    None, vals)
+    return _finish(root[0])
+
+
+class _Rebuild:
+    """A container ``as_dicts`` has read but not yet put together."""
+
+    __slots__ = ("kind", "keys", "vals")
+
+    def __init__(self, kind, keys, vals):
+        self.kind, self.keys, self.vals = kind, keys, vals
+
+
+def _finish(node):
+    """Put together the containers ``as_dicts`` read, iteratively."""
+    if not isinstance(node, _Rebuild):
+        return node
+    out: list = [None]
+    stack = [(node, out, 0, False)]
+    while stack:
+        item, parent, slot, ready = stack.pop()
+        if not isinstance(item, _Rebuild):
+            parent[slot] = item
+            continue
+        if ready:
+            vals = item.vals
+            if item.kind is dict:
+                parent[slot] = dict(zip(item.keys, vals))
+            else:
+                parent[slot] = item.kind(vals)
+            continue
+        stack.append((item, parent, slot, True))
+        for k, child in enumerate(item.vals):
+            stack.append((child, item.vals, k, False))
+    return out[0]
+
+
+def _holds_other_mapping(value) -> bool:
+    """True when a ``Mapping`` that is not a ``dict`` sits in ``value`` within
+    ``MAX_ARGUMENT_DEPTH + 1`` levels. Iterative."""
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_ARGUMENT_DEPTH + 1:
+            continue
+        if isinstance(node, Mapping):
+            if not isinstance(node, dict):
+                return True
+            children = node.values()
+        elif isinstance(node, (list, tuple)):
+            children = node
+        else:
+            continue
+        for child in children:
+            if isinstance(child, (Mapping, list, tuple)):
+                stack.append((child, depth + 1))
+    return False
 
 
 def arguments_too_deep(arguments) -> bool:
@@ -482,6 +569,11 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
         best_clean: Optional[tuple] = None      # from non-degraded segments
         best_any: Optional[tuple] = None
         over = _over_cap_rule()
+        # Comment text is read both ways, and the stricter reading wins: a
+        # class from a segment of comment text counts when it is at least the
+        # class the call has with no command class.
+        floor = _TIER_ORDER.get(
+            (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
         for seg in segments:
             if _is_over_cap(seg):
                 strict = (_detail(_shell_raised()) if _raised_reason(seg) else
@@ -491,6 +583,8 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
                 best_clean = _better(best_clean, strict)
             found = _classify_segment(seg)
             if found is None:
+                continue
+            if getattr(seg, "commented", False) and _TIER_ORDER.get(found[1], -1) < floor:
                 continue
             best_any = _better(best_any, found)
             if not seg.parse_degraded:
@@ -1150,15 +1244,73 @@ def _has_unbalanced_quote(line: str) -> bool:
     return any("quote" in seg.degraded_reasons for seg in parse_command(line))
 
 
+def _list_words(value) -> list:
+    """The items of a list (or tuple) value that are words: strings and
+    numbers, as text."""
+    return [str(v) for v in value
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+
+
+def _literal(line: str) -> str:
+    """``line`` with every quote and backslash escaped, so the shell reader
+    takes each as a literal character and reads every separator in it."""
+    return _SHELL_QUOTING.sub(r"\\\1", line)
+
+
+def _list_lines(words: list) -> list:
+    """The command lines a list of words is read as, in order, each once:
+
+    * the words as separate words, quoted for the shell (``shlex.join``);
+    * the words joined with single spaces into one command line, its quotes and
+      backslashes taken literally, so a separator inside an item, or an item
+      that is a separator, separates commands;
+    * the same joined line read as the shell reads it, when its quotes pair
+      up, so `["r''m", "-r''f", "/"]` reads `rm -rf /`;
+    * each item holding whitespace, as a command line of its own, read both
+      ways: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+
+    Every line is classed and the strictest wins. A quote that does not pair up
+    is read only as a character, so it is never an unbalanced quote by itself.
+    Parses nothing."""
+    joined = " ".join(words)
+    out = [shlex.join(words), _literal(joined)]
+    if _quotes_pair_up(joined):
+        out.append(joined)
+    for word in words:
+        if len(word.split()) > 1:
+            out.append(_literal(word))
+            if _quotes_pair_up(word):
+                out.append(word)
+    return list(dict.fromkeys(out))
+
+
+def _quotes_pair_up(line: str) -> bool:
+    """True when every quote in ``line`` closes, as the shell pairs them: a
+    backslash outside single quotes escapes the next character. Reads no
+    comment, so a quote after a ``#`` counts. Linear; parses nothing."""
+    quote = ""
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return not quote
+
+
 def _command_lines(key: str, value) -> list:
     """``[(command line, read literally)]`` for a value under the command-like
     key ``key``.
 
-    A list (or tuple) is an argument vector: its items are the command's words
-    exactly, so it is read as those words quoted for the shell (a quote inside
-    an item is a character, never an unbalanced quote), and each item holding
-    whitespace is read again as a command line of its own, its words split on
-    whitespace: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+    A list (or tuple) is an argument vector, read as the lines
+    :func:`_list_lines` gives: as separate words, and as one command line, the
+    stricter reading winning, since every line is classed.
 
     A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
     string whose quotes do not pair up is read with its quotes taken literally
@@ -1167,19 +1319,11 @@ def _command_lines(key: str, value) -> list:
         if not value.strip():
             return []
         if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
-            return [(_SHELL_QUOTING.sub(r"\\\1", value), True)]
+            return [(_literal(value), True)]
         return [(value, False)]
     if isinstance(value, (list, tuple)) and value:
-        words = [str(v) for v in value
-                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
-        if not words:
-            return []
-        out = [(shlex.join(words), False)]
-        for word in words:
-            parts = word.split()
-            if len(parts) > 1:
-                out.append((shlex.join(parts), False))
-        return out
+        words = _list_words(value)
+        return [(line, False) for line in _list_lines(words)] if words else []
     return []
 
 
@@ -1201,19 +1345,24 @@ def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple
     state = {"nodes": 0, "complete": True}
     lines = lines or _command_lines
 
-    def walk(node, depth, path):
+    def walk(node, depth, path, under=None):
+        # `under`: the command-like key a list sits under. A list nested in it
+        # is an argument vector too, read as that key's value is.
         if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
             state["complete"] = False
             return
         state["nodes"] += 1
         if isinstance(node, dict):
             items = ((k, v, f"{path}.{k}" if path else str(k)) for k, v in node.items())
+            under = None
         elif isinstance(node, (list, tuple)):
             items = ((None, v, f"{path}[{i}]") for i, v in enumerate(node))
         else:
             return
         for key, value, here in items:
             lowered = str(key).lower() if key is not None else None
+            if lowered is None and under is not None and isinstance(value, (list, tuple)):
+                lowered = under
             if lowered in SHELL_ARG_KEYS:
                 for line, literal in lines(lowered, value):
                     if len(out) >= _MAX_COMMAND_VALUES:
@@ -1223,7 +1372,8 @@ def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple
                     if literal and notes is not None:
                         notes.append((here, SHELL_QUOTES_READ_LITERALLY))
             if isinstance(value, (dict, list, tuple)):
-                walk(value, depth + 1, here)
+                walk(value, depth + 1, here,
+                     lowered if lowered in SHELL_ARG_KEYS else None)
                 if not state["complete"] and len(out) >= _MAX_COMMAND_VALUES:
                     return
 
@@ -1240,11 +1390,8 @@ def _command_line_slots(key: str, value) -> list:
     if isinstance(value, str):
         return [(None, False)] if value.strip() else []
     if isinstance(value, (list, tuple)) and value:
-        words = [str(v) for v in value
-                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
-        if not words:
-            return []
-        return [(None, False)] * (1 + sum(1 for w in words if len(w.split()) > 1))
+        words = _list_words(value)
+        return [(None, False)] * len(_list_lines(words)) if words else []
     return []
 
 

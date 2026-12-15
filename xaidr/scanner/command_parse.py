@@ -234,6 +234,9 @@ class ParsedCommand:
             a rule tell "ran cat" from "ran cat inside bash -c" — the second is
             the same act wearing a disguise, and a rule may want to weigh it
             differently rather than treat the two as identical.
+        commented: True when the whole segment is comment text: a part of a
+            comment after a separator, read as plain words. The shell does not
+            run it; it is read so a command written there is classed.
         parent_name: The interpreter that carried this payload (``bash``,
             ``python3``, ``su``), or None for a top-level segment.
         depth: Payload nesting level. 0 = typed on the command line, 1 = inside
@@ -267,6 +270,7 @@ class ParsedCommand:
     depth: int = 0
     separator: str = ""
     heredocs: List[Dict[str, Any]] = field(default_factory=list)
+    commented: bool = False
 
 
 #: The ``degraded_reasons`` entry of a segment returned because the parser
@@ -433,10 +437,10 @@ def _parse_impl(
     after = [False] * len(split)
     for k in range(len(split) - 2, -1, -1):
         after[k] = after[k + 1] or bool(split[k + 1][1].strip())
-    for index, (sep, raw_segment, heredocs, split_reason) in enumerate(split):
+    for index, (sep, raw_segment, heredocs, split_reason, comment_at) in enumerate(split):
         if not raw_segment.strip():
             continue
-        parsed = _parse_segment(raw_segment)
+        parsed = _parse_segment(raw_segment, comment_at)
         if parsed is None:
             continue
         if truncated:
@@ -455,6 +459,7 @@ def _parse_impl(
             # A body we could not see the end of is a partial view of the input.
             _degrade(parsed, "heredoc")
         parsed.separator = sep
+        parsed.commented = comment_at == 0
         parsed.depth = depth
         parsed.nested = depth > 0
         parsed.parent_name = parent_name
@@ -675,12 +680,24 @@ def _try_b64(value: str) -> Optional[str]:
 def _split_segments(text: str) -> List[tuple]:
     """Split on shell separators, respecting quotes so `;` inside a string stays.
 
-    Returns ``(separator_before, segment, heredocs, reason)`` tuples; the first
-    tuple's separator is ``""``. The separator is carried so a caller can rebuild
-    the line exactly as written (see :func:`reconstruct`) instead of guessing at
-    one. ``reason`` names the bound hit while splitting that segment
-    (``heredoc`` or ``segments``), or is ``""``, and is propagated onto the
-    segment's ``degraded_reasons``.
+    Returns ``(separator_before, segment, heredocs, reason, comment_at)``
+    tuples; the first tuple's separator is ``""``. The separator is carried so a
+    caller can rebuild the line exactly as written (see :func:`reconstruct`)
+    instead of guessing at one. ``reason`` names the bound hit while splitting
+    that segment (``heredoc`` or ``segments``), or is ``""``, and is propagated
+    onto the segment's ``degraded_reasons``. ``comment_at`` is the offset in the
+    segment where comment text starts, or ``-1``: the tokenizer reads the text
+    from there as plain words (:func:`_tokenize`), so the splitter and the
+    tokenizer take one decision about where a comment starts.
+
+    A comment starts at a ``#`` at the start of the line or straight after a
+    plain space, a tab or a newline, outside quotes and outside ``${...}``,
+    ``$(...)`` and backticks, and runs to the next newline. Inside it no quote
+    or backslash is read, so a quote there never opens a quoted span and is
+    never unbalanced. Its text is still split on ``;``, ``&&``, ``||``, ``|``,
+    ``&`` and a carriage return, and each part after a separator is a segment
+    of its own, read as plain words: a command written after a separator in a
+    comment is read and classed. A ``#`` anywhere else is an ordinary character.
 
     Hand-rolled rather than regex: a regex cannot track quote state, and
     splitting inside a quoted argument would invent segments that the shell
@@ -708,24 +725,85 @@ def _split_segments(text: str) -> List[tuple]:
     # cap followed one. A command after that separator is a command not read on
     # its own, so the segment is degraded with the reason `segments`.
     has_text = capped_sep = False
-    # True where a word may start: at the beginning, and after unquoted
-    # whitespace or a separator. A `#` there begins a comment (see
-    # _comment_end), which runs to the end of its line and is kept in the
-    # segment as text, with no quote, escape, heredoc or separator read in it.
+    # True at the start of the line and straight after an unquoted plain
+    # space, tab or newline: the only places a `#` begins a comment.
     word_start = True
+    # True from a comment's `#` to the next newline.
+    in_comment = False
+    # Offset in the current segment where comment text starts, or -1.
+    comment_at = -1
+    # Closers of the open `${`, `$(`, backtick and nested bracket spans. A `#`
+    # inside one is an ordinary character.
+    nest: List[str] = []
+    # Where the current segment starts in `text`.
+    seg_start = 0
+    # A lone `&` is read two ways, and the stricter reading wins: as the
+    # separator the shell reads, and as an ordinary word, the whole run of
+    # `&`-joined commands one command. `chain` is `[start, comment offset]` of
+    # that run while it is open; it closes at the next other separator, and its
+    # text becomes one more segment.
+    chain: Optional[list] = None
     i = 0
     n = len(text)
+
+    def close(sep_next: str, end: int, next_comment_at: int, start_next: int) -> None:
+        nonlocal buf, seg_heredocs, seg_degraded, has_text, comment_at
+        nonlocal pending_sep, seg_start, chain
+        segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded,
+                         comment_at))
+        if sep_next == "&":
+            if chain is None:
+                chain = [seg_start, comment_at]
+        elif chain is not None:
+            if len(segments) < _MAX_SEGMENTS - 1:
+                # On a line of its own, so it forms no shape with its neighbours.
+                segments.append(("\n", text[chain[0]:end], [], "", chain[1]))
+            chain = None
+        buf = []
+        seg_heredocs = []
+        seg_degraded = ""
+        has_text = False
+        comment_at = next_comment_at
+        pending_sep = sep_next
+        seg_start = start_next
+
     while i < n:
         ch = text[i]
         if (capped_sep and seg_degraded != "segments" and not ch.isspace()
                 and not _match_separator(text, i)):
             seg_degraded = "segments"
-        if not quote and ch == "#" and word_start:
-            end = _comment_end(text, i)
+        if in_comment:
+            if ch == "\n":
+                # The comment ends here; the newline is read as it is anywhere.
+                in_comment = False
+            else:
+                sep = _match_separator(text, i)
+                if sep and len(segments) < _MAX_SEGMENTS - 1:
+                    # The rest of the comment is read as plain words.
+                    close(sep, i, 0, i + len(sep))
+                    i += len(sep)
+                    continue
+                if sep:
+                    if has_text:
+                        capped_sep = True
+                    buf.append(sep)
+                    i += len(sep)
+                    continue
+                if not ch.isspace():
+                    has_text = True
+                buf.append(ch)
+                i += 1
+                continue
+        if not quote and ch == "#" and word_start and not nest:
+            if comment_at < 0:
+                comment_at = i - seg_start
+            if chain is not None and chain[1] < 0:
+                chain[1] = i - chain[0]
+            in_comment = True
             has_text = True
-            buf.append(text[i:end])
-            i = end
             word_start = False
+            buf.append(ch)
+            i += 1
             continue
         if quote:
             buf.append(ch)
@@ -800,6 +878,7 @@ def _split_segments(text: str) -> List[tuple]:
         # End of the header line: consume every pending body, in the order the
         # headers appeared, before this newline is allowed to split a segment.
         if ch in ("\n", "\r") and pending_heredocs:
+            line_end = i
             i += 1
             for hd in pending_heredocs:
                 body, i, terminated = _consume_heredoc_body(
@@ -819,12 +898,7 @@ def _split_segments(text: str) -> List[tuple]:
             # The header line is complete; close the segment here as the plain
             # newline path would have.
             if len(segments) < _MAX_SEGMENTS - 1:
-                segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
-                buf = []
-                seg_heredocs = []
-                seg_degraded = ""
-                has_text = False
-                pending_sep = "\n"
+                close("\n", line_end, -1, i)
             elif has_text:
                 capped_sep = True
             continue
@@ -832,37 +906,41 @@ def _split_segments(text: str) -> List[tuple]:
         # rather than dropping it, so a capped parse still sees the tail.
         sep = _match_separator(text, i)
         if sep and len(segments) < _MAX_SEGMENTS - 1:
-            segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
-            buf = []
-            seg_heredocs = []
-            seg_degraded = ""
-            has_text = False
-            word_start = True
-            pending_sep = sep
+            close(sep, i, -1, i + len(sep))
+            word_start = sep == "\n"
             i += len(sep)
             continue
         if sep and has_text:
             capped_sep = True
-            word_start = True
+            word_start = sep == "\n"
             buf.append(sep)
             i += len(sep)
             continue
         if not ch.isspace():
             has_text = True
-        word_start = ch.isspace()
+        word_start = ch in _COMMENT_SPACE
+        if ch == "$" and i + 1 < n and text[i + 1] in "{(":
+            nest.append("}" if text[i + 1] == "{" else ")")
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == "`":
+            if nest and nest[-1] == "`":
+                nest.pop()
+            else:
+                nest.append("`")
+        elif nest and ch == nest[-1]:
+            nest.pop()
+        elif nest and ch in "({":
+            nest.append(")" if ch == "(" else "}")
         buf.append(ch)
         i += 1
-    segments.append((pending_sep, "".join(buf), seg_heredocs, seg_degraded))
+    close("", n, -1, n)
     return segments
 
 
-def _comment_end(text: str, start: int) -> int:
-    """The index just past a comment that begins at ``start``: the next newline
-    or carriage return, which is not part of it. Nothing inside is read as
-    shell syntax, so a backslash before the newline does not continue the
-    comment onto the next line."""
-    ends = [j for j in (text.find("\n", start), text.find("\r", start)) if j != -1]
-    return min(ends) if ends else len(text)
+#: The characters after which a `#` begins a comment.
+_COMMENT_SPACE = " \t\n"
 
 
 def _consume_heredoc_body(text: str, start: int, delim: str, strip_tabs: bool):
@@ -921,9 +999,12 @@ def _is_ansi_c_open(text: str, i: int) -> bool:
 def _match_separator(text: str, i: int) -> str:
     for sep in _SEPARATORS:
         if text.startswith(sep, i):
-            # `&&` is a separator, a lone trailing `&` is backgrounding and is
-            # handled as a droppable token later.
             return sep
+    # A lone `&` runs the command before it in the background and the one after
+    # it next: a separator. `&>`, `>&` and `<&` are redirections.
+    if (text.startswith("&", i) and not text.startswith("&>", i)
+            and not (i > 0 and text[i - 1] in "<>")):
+        return "&"
     return ""
 
 
@@ -1103,7 +1184,7 @@ def _expand_ansi_c(text: str) -> str:
 _TOKEN_SPACE = " \t\r\n"
 
 
-def _posix_split(s: str, comments: bool = False) -> List[str]:
+def _posix_split(s: str) -> List[str]:
     """``shlex.split(s, comments=False, posix=True)``, in time linear in ``s``.
 
     The same state machine as ``shlex.shlex.read_token`` in POSIX mode with
@@ -1111,14 +1192,12 @@ def _posix_split(s: str, comments: bool = False) -> List[str]:
     to the next ``'``; ``"`` quotes up to the next ``"``, inside which a
     backslash escapes only ``"`` and ``\\``; outside quotes a backslash escapes
     the next character. ``shlex`` builds each token by string concatenation on an
-    attribute, which copies the token per character: quadratic in one word's
-    length. This keeps the characters in a list. Raises ``ValueError`` with
-    ``shlex``'s messages where it does. ``tests/test_shell_tokenizer.py`` pins it
-    to ``shlex.split`` by a differential.
-
-    With ``comments``, a ``#`` where a word starts begins a comment that runs to
-    the end of its line: its text is read as words split on whitespace, with no
-    quote or escape read in it, so a quote there is not an unbalanced one."""
+    attribute, which copies the token per character. This keeps the characters
+    in a list, so the cost grows with the length of ``s``. Raises
+    ``ValueError`` with ``shlex``'s messages where it does.
+    ``tests/test_shell_tokenizer.py`` pins it to ``shlex.split`` by a
+    differential. Comments are found by the splitter, not here (see
+    :func:`_tokenize`)."""
     out: List[str] = []
     buf: List[str] = []
     quoted = False
@@ -1132,11 +1211,6 @@ def _posix_split(s: str, comments: bool = False) -> List[str]:
             if not c:
                 break
             if c in _TOKEN_SPACE:
-                continue
-            if c == "#" and comments:
-                end = _comment_end(s, i - 1)
-                out.extend(s[i - 1:end].split())
-                i = end
                 continue
             if c == "\\":
                 esc_state, state = "a", "\\"
@@ -1181,31 +1255,38 @@ def _posix_split(s: str, comments: bool = False) -> List[str]:
     return out
 
 
-def _tokenize(segment: str) -> tuple[List[str], bool]:
+def _tokenize(segment: str, comment_at: int = -1) -> tuple[List[str], bool]:
     """Tokenize one segment. Returns (tokens, degraded).
+
+    Text from ``comment_at`` on is comment text, as the splitter found it
+    (:func:`_split_segments`): it is read as plain words split on whitespace,
+    with no quote or escape read in it. The text before it is read as the shell
+    reads it.
 
     ``_posix_split`` raises ``ValueError("No closing quotation")`` on unbalanced
     quotes — a shape an attacker can produce trivially, so it is caught rather
     than propagated. The fallback is a plain whitespace split, which keeps the
     command inspectable at reduced fidelity.
     """
+    head, tail = (segment, "") if comment_at < 0 else (
+        segment[:comment_at], segment[comment_at:])
     try:
-        segment = _expand_ansi_c(segment)
+        head = _expand_ansi_c(head)
     except Exception:
         # The expansion is a pure function of the segment text; if it ever
         # failed, tokenizing the unexpanded text is strictly better than
         # losing the segment.
         pass
     try:
-        return _posix_split(segment, comments=True), False
+        return _posix_split(head) + tail.split(), False
     except ValueError:
         return segment.split(), True
     except Exception:
         return segment.split(), True
 
 
-def _parse_segment(raw: str) -> Optional[ParsedCommand]:
-    tokens, degraded = _tokenize(raw)
+def _parse_segment(raw: str, comment_at: int = -1) -> Optional[ParsedCommand]:
+    tokens, degraded = _tokenize(raw, comment_at)
     reasons = ["quote"] if degraded else []
     if len(tokens) > _MAX_TOKENS_PER_SEGMENT:
         tokens = tokens[:_MAX_TOKENS_PER_SEGMENT]
