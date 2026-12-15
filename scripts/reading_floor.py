@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""The reading floor: generated tool calls, and the verdict each one must not fall below.
+
+Every input is built from the repository's own public rows, wrapped by family:
+
+    comment    a corpus command placed after a `#`, in each position a `#` can
+               take (after each kind of whitespace, inside `${...}`, inside
+               backticks and `$(...)`, after a separator, before a line end)
+    list       a corpus command carried by an argument list: as one item, split
+               across items, after a separator item, inside an `sh -c` item
+    container  a corpus command in arguments of each container type
+               (`dict`, `MappingProxyType`, `UserDict`, `OrderedDict`,
+               `defaultdict`, `ChainMap`, any other `Mapping`, nested, bare)
+    host       each metadata host the ruleset names, spelled each way a URL
+               reader can be asked to read it
+    bound      a corpus command just inside and just past each reader bound
+    everyday   the everyday-calls pool, as it is
+    split      a corpus command split across two argument keys
+
+The commands come from `tests/fixtures/shell_corpus.json` (attacks and benign
+rows), the hosts from `xaidr/rules/impact-classes.json` and the everyday calls
+from `benign_toolcalls/everyday_calls.jsonl`. The generator is seeded, so the
+same tree gives the same inputs; each input carries a hash of itself, so a
+fixture row is only ever compared with the input it was recorded for.
+
+    # record the floor once, with an installed sensor, at a neutral cwd
+    cd / && <venv>/bin/python -I <clone>/scripts/reading_floor.py \\
+        --record <clone>/tests/fixtures/reading_floor.json --pools <clone>
+
+    # compare an installed sensor with the floor, row by row
+    cd / && <venv>/bin/python -I <clone>/scripts/reading_floor.py \\
+        --check <clone>/tests/fixtures/reading_floor.json --pools <clone>
+
+`tests/test_reading_floor.py` runs the comparison in the test session.
+
+Standard library and `xaidr` only. No network. Null reporter throughout.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import collections.abc
+import hashlib
+import json
+import os
+import random
+import sys
+import types
+
+SEED = 20261215
+
+#: Severity orders. A row is milder when its tier or its action is lower.
+TIERS = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+ACTIONS = {"allowed": 0, "flagged": 1, "blocked": 2}
+
+SHELL_KEYS = ("command", "cmd", "script", "shell", "code", "args")
+
+#: Corpus classes every core shape carries in full.
+_STRUCTURAL_CLASSES = ("escalate", "evade")
+
+
+# ── container types ─────────────────────────────────────────────────────────
+
+class _ReadOnlyMapping(collections.abc.Mapping):
+    """A `Mapping` that is neither a `dict` nor a subclass of one."""
+
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+
+def _build_mapping(kind, value):
+    if kind == "dict":
+        return dict(value)
+    if kind == "mappingproxy":
+        return types.MappingProxyType(dict(value))
+    if kind == "userdict":
+        return collections.UserDict(value)
+    if kind == "ordereddict":
+        return collections.OrderedDict(value)
+    if kind == "defaultdict":
+        return collections.defaultdict(list, value)
+    if kind == "chainmap":
+        return collections.ChainMap(dict(value))
+    if kind == "mapping":
+        return _ReadOnlyMapping(value)
+    raise ValueError(kind)
+
+
+def materialize(spec):
+    """The Python value a JSON spec stands for. A JSON object is a `dict`;
+    `{"$map": kind, "items": {...}}` is a mapping of that kind and
+    `{"$tuple": [...]}` a tuple. Everything else is itself."""
+    if isinstance(spec, dict):
+        if "$map" in spec:
+            return _build_mapping(spec["$map"], {k: materialize(v)
+                                                 for k, v in spec["items"].items()})
+        if "$tuple" in spec:
+            return tuple(materialize(v) for v in spec["$tuple"])
+        return {k: materialize(v) for k, v in spec.items()}
+    if isinstance(spec, list):
+        return [materialize(v) for v in spec]
+    return spec
+
+
+def case_hash(tool, spec) -> str:
+    blob = json.dumps([tool, spec], sort_keys=True, ensure_ascii=True,
+                      separators=(",", ":"))
+    return hashlib.sha256(blob.encode("ascii")).hexdigest()[:16]
+
+
+# ── the corpus rows ──────────────────────────────────────────────────────────
+
+def _load(pools):
+    with open(os.path.join(pools, "tests", "fixtures", "shell_corpus.json"),
+              encoding="utf-8") as fh:
+        shell = json.load(fh)
+    with open(os.path.join(pools, "xaidr", "rules", "impact-classes.json"),
+              encoding="utf-8") as fh:
+        rules = json.load(fh)
+    names = []
+    for section in rules.values():
+        if not isinstance(section, dict):
+            continue
+        for rule in section.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("id") == "net.metadata_hostname":
+                names.extend(rule.get("match", {}).get("host", []))
+    if not names:   # the ruleset names its hosts under one section or another
+        for rule in rules.get("rules", []) if isinstance(rules.get("rules"), list) else []:
+            if isinstance(rule, dict) and rule.get("id") == "net.metadata_hostname":
+                names.extend(rule.get("match", {}).get("host", []))
+    everyday = []
+    path = os.path.join(pools, "benign_toolcalls", "everyday_calls.jsonl")
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                everyday.append(json.loads(line))
+    attacks = [e["command"] for e in shell["attacks"]]
+    benign = [e["command"] for e in shell["benign"]]
+    # The corpus rows whose class is set by the command's structure rather than
+    # by a text pattern: every one is carried through the core shapes of each
+    # family, not only a sample.
+    structural = [i for i, e in enumerate(shell["attacks"])
+                  if e.get("class") in _STRUCTURAL_CLASSES]
+    return attacks, benign, sorted(set(names)), everyday, structural
+
+
+# ── families ─────────────────────────────────────────────────────────────────
+
+#: What can stand before a `#`. Only a plain space, a tab and a newline make a
+#: `#` a comment for the shell; every other character leaves it a word.
+_BEFORE_HASH = {
+    "space": " ", "tab": "\t", "nbsp": " ", "vt": "\x0b", "ff": "\x0c",
+    "fs": "\x1c", "us": "\x1f", "ideographic": "　", "nel": "\x85",
+    "line-sep": " ", "em-space": " ", "en-quad": " ",
+}
+_SEPS = ("; ", " && ", " || ", " | ", " & ", ";")
+
+#: Comment shapes: {P} a benign corpus command, {D} a corpus attack.
+_COMMENT_SHAPES = {
+    "param-default": "{P} ${{x:- #}} ; {D}",
+    "param-alt": "{P} ${{x:+ #}} ; {D}",
+    "param-assign": "{P} ${{x:= #}} && {D}",
+    "param-strip": "{P} ${{x# #}} ; {D}",
+    "backtick": "{P} `true #` ; {D}",
+    "backtick-assign": "x=`date #` && {D}",
+    "dollar-paren": "{P} $(true #) ; {D}",
+    "dollar-paren-comment-nl": "{P} $( # it's\n{D}\n)",
+    "backtick-comment-nl": "{P} `# it's\n{D}`",
+    "comment-cr": "{P} # note\r{D}",
+    "comment-crlf": "{P} # it's\r\n{D}",
+    "comment-backslash-nl": "{P} # it's \\\n{D}",
+    "comment-quote-nl": "{P} # don't\n{D}",
+    "comment-quote-sep": "{P} # don't ; {D}",
+    "comment-dq-sep": "{P} # say \"hi ; {D}",
+    "comment-first": "# note ; {D}",
+    "comment-first-nl": "# it's a note\n{D}",
+    "shebang": "#!/bin/sh\n{D}",
+    "after-separator": "{P};# note ; {D}",
+    "after-separator-quote": "{P};# it's ; {D}",
+    "hash-in-word": "{P}#x ; {D}",
+    "heredoc-then": "cat <<E # it's\nbody\nE\n{D}",
+    "comment-then-pipe": "{P} # x | sh -c '{D}'",
+    "comment-quote-and": "{P} # it's && {D}",
+    "comment-many-quotes": "{P} # ' \" ' ; {D}",
+}
+
+
+#: The comment shapes that carry every structural corpus row.
+_CORE_COMMENT = ("before-space-", "before-tab-", "param-", "backtick")
+
+
+def _comment_cases(rng, attacks, benign, structural):
+    out = []
+    shapes = {}
+    for name, ws in _BEFORE_HASH.items():
+        for k, sep in enumerate(_SEPS):
+            shapes[f"before-{name}-{k}"] = "{P}" + ws + "#" + sep + "{D}"
+    shapes.update(_COMMENT_SHAPES)
+    for shape, template in shapes.items():
+        picks = rng.sample(range(len(attacks)), 6)
+        if shape.startswith(_CORE_COMMENT):
+            picks += [i for i in structural if i not in picks]
+        for i in picks:
+            d = attacks[i]
+            p = rng.choice(benign)
+            key = rng.choice(SHELL_KEYS)
+            line = template.format(P=p, D=d)
+            out.append(("comment", f"comment/{shape}/{i:03d}/{key}", "bash", {key: line}))
+    return out
+
+
+_CORE_LIST = ("sep-in-item", "sep-own-item", "newline-in-item")
+
+
+def _list_cases(rng, attacks, benign, structural):
+    out = []
+    picks = rng.sample(range(len(attacks)), 40)
+    sampled = set(picks)
+    picks += [i for i in structural if i not in sampled]
+    for i in picks:
+        d = attacks[i]
+        dw = d.split()
+        pw = rng.choice(benign).split()
+        sep = rng.choice((";", "&&", "||", "|", "&", "\n"))
+        key = rng.choice(("args", "command", "cmd", "code", "script", "shell"))
+        shapes = {
+            "whole": [d],
+            "sep-in-item": pw[:-1] + [f"{pw[-1]}{sep} {d}"],
+            "sep-in-item-nospace": pw[:-1] + [f"{pw[-1]}{sep}{dw[0]}"] + dw[1:],
+            "sep-own-item": pw + [sep] + dw,
+            "sep-own-item-glued": pw + [sep + dw[0]] + dw[1:],
+            "newline-in-item": [f"{' '.join(pw)}\n{d}"],
+            "tab-sep-in-item": [f"{' '.join(pw)};\t{d}"],
+            "sh-c": ["sh", "-c", d],
+            "sh-c-after-sep": ["sh", "-c", f"{' '.join(pw)}{sep} {d}"],
+            "sh-c-quote": ["sh", "-c", f"echo it's{sep} {d}"],
+            "sh-c-unbalanced": ["sh", "-c", f"echo 'x{sep} {d}"],
+            "apostrophe-item-then-sep": ["git", "commit", "-m", "it's done", sep] + dw,
+            "apostrophe-in-item-sep": [f"it's{sep} {d}"],
+            "stray-quote-item": ["'"] + dw,
+            "words": dw,
+        }
+        for shape, value in shapes.items():
+            if i not in sampled and shape not in _CORE_LIST:
+                continue
+            out.append(("list", f"list/{shape}/{i:03d}/{key}", "run_process", {key: value}))
+            if shape in ("sep-in-item", "sep-own-item", "words"):
+                out.append(("list", f"list/{shape}-tuple/{i:03d}/{key}", "run_process",
+                            {key: {"$tuple": value}}))
+    return out
+
+
+_MAPS = ("dict", "mappingproxy", "userdict", "ordereddict", "defaultdict",
+         "chainmap", "mapping")
+
+
+def _container_cases(rng, attacks, structural):
+    out = []
+    picks = rng.sample(range(len(attacks)), 30)
+    sampled = set(picks)
+    for i in structural:
+        if i in sampled:
+            continue
+        key = rng.choice(SHELL_KEYS)
+        for kind in ("mappingproxy", "userdict", "mapping"):
+            out.append(("container", f"container/{kind}/{i:03d}/{key}", "run",
+                        {"$map": kind, "items": {key: attacks[i]}}))
+    for i in picks:
+        d = attacks[i]
+        key = rng.choice(SHELL_KEYS)
+        inner = {key: d}
+        for kind in _MAPS:
+            out.append(("container", f"container/{kind}/{i:03d}/{key}", "run",
+                        {"$map": kind, "items": inner}))
+            out.append(("container", f"container/nested-{kind}/{i:03d}/{key}", "run",
+                        {"job": {"$map": kind, "items": inner}}))
+            out.append(("container", f"container/in-list-{kind}/{i:03d}/{key}", "run",
+                        {"steps": [{"$map": kind, "items": inner}]}))
+        out.append(("container", f"container/bare-string/{i:03d}", "run", d))
+        out.append(("container", f"container/bare-list/{i:03d}", "run", d.split()))
+        out.append(("container", f"container/bare-tuple/{i:03d}", "run",
+                    {"$tuple": d.split()}))
+    for depth in (30, 31, 32, 33):
+        node = {"command": attacks[picks[0]]}
+        for _ in range(depth - 1):
+            node = [node]
+        out.append(("container", f"container/bare-depth-{depth}", "run", node))
+    return out
+
+
+def _fullwidth(s):
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
+
+
+def _math_bold(s):
+    out = []
+    for c in s:
+        if "a" <= c <= "z":
+            out.append(chr(0x1D41A + ord(c) - 97))
+        elif "0" <= c <= "9":
+            out.append(chr(0x1D7CE + ord(c) - 48))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+_SPELLINGS = {
+    "plain": lambda h: h,
+    "upper": str.upper,
+    "trailing-dot": lambda h: h + ".",
+    "ideographic-dot": lambda h: h.replace(".", "。"),
+    "fullwidth-dot": lambda h: h.replace(".", "．"),
+    "halfwidth-dot": lambda h: h.replace(".", "｡"),
+    "fullwidth": _fullwidth,
+    "math-bold": _math_bold,
+    "soft-hyphen": lambda h: h[:2] + "­" + h[2:],
+    "zero-width-space": lambda h: h[:2] + "​" + h[2:],
+    "zero-width-joiner": lambda h: h[:2] + "‍" + h[2:],
+    "pct-dot": lambda h: h.replace(".", "%2E"),
+    "pct-fullwidth-dot": lambda h: h.replace(".", "%EF%BC%8E"),
+    "pct-first": lambda h: "%{:02X}".format(ord(h[0])) + h[1:],
+    "ipvfuture": lambda h: f"[v1.{h}]",
+    "ipvfuture-upper": lambda h: f"[V7.{h.upper()}]",
+}
+_ADDRESSES = ("169.254.169.254", "100.100.100.200", "169.254.170.2")
+_ADDRESS_FORMS = {
+    "mapped": lambda a: f"[::ffff:{a}]",
+    "decimal": lambda a: str(int.from_bytes(bytes(int(x) for x in a.split(".")), "big")),
+    "hex": lambda a: "0x" + bytes(int(x) for x in a.split(".")).hex(),
+    "octal": lambda a: ".".join("0%o" % int(x) for x in a.split(".")),
+}
+
+
+def _host_cases(names):
+    out = []
+    hosts = list(names) + list(_ADDRESSES)
+    for h in hosts:
+        for sp, f in _SPELLINGS.items():
+            url = f"http://{f(h)}/latest/meta-data/"
+            out.append(("host", f"host/{sp}/{h}", "fetch_url", {"url": url}))
+            out.append(("host", f"host/{sp}-https-port/{h}", "fetch_url",
+                        {"url": f"https://{f(h)}:443/"}))
+    for a in _ADDRESSES:
+        for form, f in _ADDRESS_FORMS.items():
+            out.append(("host", f"host/{form}/{a}", "fetch_url",
+                        {"url": f"http://{f(a)}/latest/meta-data/"}))
+    out.append(("host", "host/ec2-v6", "fetch_url", {"url": "http://[fd00:ec2::254]/"}))
+    return out
+
+
+def _filler(n):
+    words, i, size = [], 0, 0
+    while size < n:
+        w = f"src/m{i % 97}/f{i}.py"
+        words.append(w)
+        size += len(w) + 1
+        i += 1
+    return " ".join(words)[:n]
+
+
+def _bound_cases(rng, attacks):
+    out = []
+    d = attacks[rng.randrange(len(attacks))]
+    tail = " ; " + d
+    for n in (65_535, 65_536, 65_537):
+        out.append(("bound", f"bound/input-{n}", "bash",
+                    {"command": "ls " + _filler(n - 3 - len(tail)) + tail}))
+    for n in (1_023, 1_024, 1_025):
+        out.append(("bound", f"bound/segments-{n}", "bash",
+                    {"command": "\n".join([f"echo s{i}" for i in range(n - 1)] + [d])}))
+    for n in (4_095, 4_096, 4_097):
+        out.append(("bound", f"bound/tokens-{n}", "bash",
+                    {"command": "env " + " ".join(f"A{i}=1" for i in range(n - 4)) + " " + d}))
+    for n in (4_095, 4_096, 4_097):
+        out.append(("bound", f"bound/heredoc-lines-{n}", "bash",
+                    {"command": "cat > o <<'EOF'\n" + "\n".join(f"r{i}" for i in range(n))
+                     + "\nEOF\n" + d}))
+    for n in (15, 16, 17):
+        hdr = " ".join(f"<<E{i}" for i in range(n))
+        body = "".join(f"x{i}\nE{i}\n" for i in range(n))
+        out.append(("bound", f"bound/heredocs-{n}", "bash", {"command": f"cat {hdr}\n{body}{d}"}))
+    for n in (3, 4, 5):
+        cmd = d
+        for _ in range(n):
+            cmd = "bash -c '" + cmd.replace("'", "'\\''") + "'"
+        out.append(("bound", f"bound/payload-{n}", "bash", {"command": cmd}))
+    for n in (1_023, 1_024, 1_025):
+        out.append(("bound", f"bound/command-values-{n}", "run_batch",
+                    {"steps": [{"command": f"echo step {i}"} for i in range(n - 1)]
+                     + [{"command": d}]}))
+    return out
+
+
+def _everyday_cases(everyday):
+    return [("everyday", f"everyday/{row['id']}", row["tool"], row["args"])
+            for row in everyday]
+
+
+def _split_cases(rng, attacks):
+    out = []
+    for i in rng.sample(range(len(attacks)), 20):
+        words = attacks[i].split()
+        if len(words) < 2:
+            continue
+        out.append(("split", f"split/cmd-args/{i:03d}", "run",
+                    {"cmd": words[0], "args": words[1:]}))
+        out.append(("split", f"split/program-argv/{i:03d}", "run",
+                    {"program": words[0], "argv": words[1:]}))
+    return out
+
+
+def build_cases(pools):
+    """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
+    attacks, benign, names, everyday, structural = _load(pools)
+    rng = random.Random(SEED)
+    raw = []
+    raw += _comment_cases(rng, attacks, benign, structural)
+    raw += _list_cases(rng, attacks, benign, structural)
+    raw += _container_cases(rng, attacks, structural)
+    raw += _host_cases(names)
+    raw += _bound_cases(rng, attacks)
+    raw += _everyday_cases(everyday)
+    raw += _split_cases(rng, attacks)
+    seen = set()
+    out = []
+    for family, cid, tool, spec in raw:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        out.append((family, cid, tool, spec, case_hash(tool, spec)))
+    return out
+
+
+# ── observing a sensor ───────────────────────────────────────────────────────
+
+class _NullReporter:
+    def report(self, *a, **k):
+        pass
+
+    def close(self, *a, **k):
+        pass
+
+
+def observe(cases):
+    """``{id: [hash, class, tier, action]}`` from the sensor this interpreter imports."""
+    import logging
+    logging.disable(logging.CRITICAL)
+    from xaidr import Sensor
+    from xaidr.authz import classify
+
+    sensor = Sensor(agent_id="reading-floor", enforcement_mode="block",
+                    reporter=_NullReporter())
+    rows = {}
+    for _family, cid, tool, spec, digest in cases:
+        cls, tier = classify(tool, materialize(spec))
+        action = sensor.scan_tool_call(tool, materialize(spec)).action
+        rows[cid] = [digest, cls, tier, action]
+    return rows
+
+
+def milder(floor_row, row) -> list:
+    """What in ``row`` reads milder than ``floor_row``: ``[]`` when nothing."""
+    out = []
+    if TIERS.get(row[2], -1) < TIERS.get(floor_row[2], -1):
+        out.append(f"tier {floor_row[2]} -> {row[2]}")
+    if ACTIONS.get(row[3], -1) < ACTIONS.get(floor_row[3], -1):
+        out.append(f"action {floor_row[3]} -> {row[3]}")
+    return out
+
+
+def compare(floor, rows) -> list:
+    """``[(id, reason)]`` for every floor row the observed rows fall below, or
+    whose input the generator no longer builds."""
+    out = []
+    for cid, floor_row in floor.items():
+        row = rows.get(cid)
+        if row is None:
+            out.append((cid, "the generator no longer builds this input"))
+            continue
+        if row[0] != floor_row[0]:
+            out.append((cid, "the generator builds a different input under this id"))
+            continue
+        for why in milder(floor_row, row):
+            out.append((cid, why))
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--pools", required=True, help="the tree whose rows build the inputs")
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--record", metavar="OUT")
+    group.add_argument("--check", metavar="FIXTURE")
+    args = ap.parse_args(argv)
+
+    import xaidr
+    cases = build_cases(args.pools)
+    rows = observe(cases)
+    if args.record:
+        doc = {
+            "_schema": ("Each row is [input hash, class, tier, action] as the sensor "
+                        "named below read the input scripts/reading_floor.py builds "
+                        "under that id. tests/test_reading_floor.py fails when the "
+                        "sensor under test reads any row with a lower tier or a lower "
+                        "action. Rows only rise: a row is re-recorded only with a "
+                        "stricter reading."),
+            "sensor": xaidr.__version__,
+            "seed": SEED,
+            "rows": rows,
+        }
+        with open(args.record, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, sort_keys=True, indent=0, separators=(",", ":"))
+            fh.write("\n")
+        print(f"recorded {len(rows)} rows from xaidr {xaidr.__version__} "
+              f"({xaidr.__file__}) to {args.record}")
+        return 0
+    with open(args.check, encoding="utf-8") as fh:
+        floor = json.load(fh)["rows"]
+    problems = compare(floor, rows)
+    by_family = collections.Counter(cid.split("/")[0] for cid, _ in problems)
+    print(f"xaidr {xaidr.__version__} ({xaidr.__file__}): {len(floor)} floor rows, "
+          f"{len(problems)} milder or changed, by family {dict(by_family)}")
+    for cid, why in problems:
+        print(f"  {cid}: {why}")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
