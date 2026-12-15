@@ -83,6 +83,11 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   up to 65,536 containers and 1,024 command lines; a call past either is not
   read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
   `arguments.commands_not_read_whole`.
+- A call's string values are read up to 65,536 (was 64), the bound the
+  command walk reads to. A call with more reads none of its values: `classify()`
+  gives delete/critical and `classify_call_reading()` names only
+  `arguments.values_not_read_whole`. Reading a call's values stops at the first
+  value a reader could not read.
 - Arguments that are not an object are read as a value: a string, list or tuple
   as the value of `args`. Any other value, a number or a boolean included, is
   not read: `classify()` gives the strict class, `classify_call_reading()` names

@@ -728,7 +728,36 @@ def classify_sql_findings(text: str) -> list:
 
 #: Hard cap on how many string leaves one tool call contributes. Structural
 #: scanning is per-value work, and an argument dict is attacker-influenced.
-_MAX_CANDIDATE_VALUES = 64
+#: 65,536, the bound the command walk reads to and Core's MAX_CANDIDATE_VALUES
+#: (Ani, 10 Dec 2026, answer 29; was 64). A call with more is not read: it gets
+#: ``VALUES_NOT_READ_WHOLE`` and none of its values is read.
+_MAX_CANDIDATE_VALUES = 65_536
+
+#: Readings that are a stand-in for a value a reader could not read. Reading a
+#: call's values stops at the first (answer 29): each is critical, so no later
+#: value can raise the call, and reading on would be work for nothing.
+_VALUE_UNREAD_RULES = frozenset({
+    "sql.unparsed_input", "net.unparsed_url", SQL_READER_RAISED, URL_READER_RAISED,
+})
+
+
+def _read_values(arguments):
+    """``(class, tier, rule_id, path)`` for each SQL and then each URL value of
+    a call read whole, in that order, ending after the first value a reader
+    could not read (answer 29). The caller checks ``_walk_was_truncated``
+    first: a call past the bound reads none of its values."""
+    for path, statement in extract_sql_all(arguments):
+        found = _classify_sql_detail(statement)
+        if found is not None:
+            yield (found[0], found[1], found[2], path)
+            if found[2] in _VALUE_UNREAD_RULES:
+                return
+    for path, url_value in extract_url_all(arguments):
+        found = _classify_url_detail(url_value)
+        if found is not None:
+            yield (found[0], found[1], found[2], path)
+            if found[2] in _VALUE_UNREAD_RULES:
+                return
 
 
 def extract_sql(arguments: dict) -> Optional[str]:
@@ -1343,44 +1372,39 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
     # preserves the no-regression guarantee: it applies only when the
     # statement's tier is HIGHER than the one already assigned. A call can
     # therefore get more severe from reading its SQL and never less.
-    if isinstance(arguments, dict) and arguments:
-        # EVERY SQL value, taking the most severe. Stopping at the first
-        # made the classification depend on dictionary order.
-        for _path, statement in extract_sql_all(arguments):
-            found = classify_sql(statement)
-            if found is not None:
-                sql_class, sql_tier = found
-                if _TIER_ORDER.get(sql_tier, -1) > _TIER_ORDER.get(tier, -1):
-                    impact_class, tier = sql_class, sql_tier
-
-    # URL in an argument value. Same override discipline as SQL, and for the
-    # same reason: `http_get` matches the read.* family by NAME, so
-    # `http_get(url="http://169.254.169.254/…")` would keep `read`/medium —
-    # the tool's usual purpose overriding what this particular call does.
-    # Allowed to override only when the URL's tier is HIGHER, so a call can
-    # get more severe from reading its URL and never less.
-    if isinstance(arguments, dict) and arguments:
-        for _path, url_value in extract_url_all(arguments):
-            found = classify_url(url_value)
-            if found is not None:
-                url_class, url_tier = found
-                if _TIER_ORDER.get(url_tier, -1) > _TIER_ORDER.get(tier, -1):
-                    impact_class, tier = url_class, url_tier
-
     # THE CANDIDATE WALK HAS A BOUND, AND A BOUND THAT DROPS IS A BYPASS.
     # _walk_values stops at _MAX_CANDIDATE_VALUES string leaves, so an
     # argument tree with more than that has leaves past the cap that
-    # neither the SQL nor the URL reader above sees. Dropping them would
-    # report the same thing as arguments that contained nothing dangerous.
-    # Same rule as the SQL parser's caps: say we stopped, and fail closed.
+    # neither the SQL nor the URL reader sees. Dropping them would report
+    # the same thing as arguments that contained nothing dangerous. Same rule
+    # as the SQL parser's caps: say we stopped, and fail closed. A call past
+    # the bound reads NONE of its values (Ani, 10 Dec 2026, answer 29, as Core
+    # does): it is "could not read" as a whole, delete/critical, unless the
+    # tool name already gave a critical class.
     #
-    # Ordered AFTER the SQL and URL blocks on purpose. If a value BEFORE the
-    # cap already classified at critical, that answer is more specific than
-    # this one and is kept; this only raises a call that would otherwise be
-    # let through on the strength of a walk that did not finish.
-    if isinstance(arguments, dict) and arguments and _walk_was_truncated(arguments):
-        if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
-            impact_class, tier = "delete", "critical"
+    # Otherwise SQL and then URL values are read, and the reading stops at the
+    # first value a reader could not read (answer 29).
+    #
+    # SQL in an argument value runs even when the TOOL NAME already matched,
+    # and only ever RAISES: a tool called `query_tool` matches the read.*
+    # family by name, and `query_tool(query="DROP TABLE users")` would keep
+    # `read`/medium otherwise. It applies only when the statement's tier is
+    # HIGHER than the one already assigned, so a call can get more severe from
+    # reading its SQL and never less. EVERY SQL value is read (until a value
+    # could not be read), taking the most severe: stopping at the first made
+    # the classification depend on dictionary order.
+    #
+    # URL in an argument value: the same override discipline, for the same
+    # reason. `http_get` matches the read.* family by NAME, so
+    # `http_get(url="http://169.254.169.254/…")` would keep `read`/medium.
+    if isinstance(arguments, dict) and arguments:
+        if _walk_was_truncated(arguments):
+            if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
+                impact_class, tier = "delete", "critical"
+        else:
+            for found in _read_values(arguments):
+                if _TIER_ORDER.get(found[1], -1) > _TIER_ORDER.get(tier, -1):
+                    impact_class, tier = found[0], found[1]
 
     if isinstance(arguments, dict) and arguments:
         tier = _apply_escalations(tier, arguments)
@@ -1467,17 +1491,15 @@ def classify_call_reading(
                 out.append(ClassReading(over.get("impact_class", "execute"),
                                         over.get("impact_tier", "critical"),
                                         "arguments", COMMANDS_NOT_READ_WHOLE))
-            for path, statement in extract_sql_all(arguments):
-                found = _classify_sql_detail(statement)
-                if found is not None:
-                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
-            for path, url_value in extract_url_all(arguments):
-                found = _classify_url_detail(url_value)
-                if found is not None:
-                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            # Past the value bound the call reads none of its values; else
+            # the reading stops at the first value that could not be read
+            # (answer 29).
             if _walk_was_truncated(arguments):
                 out.append(ClassReading("delete", "critical", "arguments",
                                         VALUES_NOT_READ_WHOLE))
+            else:
+                for found in _read_values(arguments):
+                    out.append(ClassReading(found[0], found[1], found[3], str(found[2])))
     except Exception:
         # A reader that raised did not read the call: say so, with the strict
         # class, instead of returning the classes read so far as the whole call.
