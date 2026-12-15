@@ -5,6 +5,35 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 
 ## Unreleased
 
+- A shell comment starts at a `#` at the start of the input or straight after a
+  plain space, tab or newline, and runs to the next newline. A `#` anywhere else
+  (after any other whitespace character, inside `${...}`, `$(...)` or
+  backticks, inside quotes) is ordinary text. The splitter and the tokenizer
+  take this one decision. Inside a comment a quote or apostrophe is literal
+  text. Comment text is also split on `;`, `&&`, `||`, `|` and `&`, and each
+  command after a separator is read and classed; a class from comment text
+  never lowers the call's tier. `ParsedCommand.commented` marks such a
+  segment. `rm -rf build/ # don't keep it` is allowed. A run of `&`-joined
+  commands is also read as one command line.
+- An argument list under a shell key is read as its words, as one command line
+  joined with single spaces (with its quotes read literally, and as the shell
+  reads them when they pair up), and each item that holds whitespace as a line
+  of its own. The strictest reading wins. A separator inside an item, or as an
+  item of its own, separates commands. An apostrophe inside an item does not
+  block by itself. A list nested in a list under a shell key is read the same
+  way.
+- Any `collections.abc.Mapping` is read as a dictionary, at the top level and
+  nested: `MappingProxyType`, `UserDict`, `ChainMap`, `OrderedDict`,
+  `defaultdict` and any other mapping.
+- The comment reader's cost grows linearly with the input, up to the
+  65,536-character input bound; `tests/test_comment_reader_growth.py` asserts
+  it at five sizes.
+- `scripts/reading_floor.py` builds seeded tool calls from the public corpus
+  rows (comment placements, list shapes, argument container types, host
+  spellings, bounds) and `tests/fixtures/reading_floor.json` holds the verdict
+  each one must not fall below. `tests/test_reading_floor.py` asserts, row by
+  row, that no call reads milder than its floor.
+
 ## 1.22.0
 
 - URLs in tool arguments are read with the WHATWG URL algorithm. The new
