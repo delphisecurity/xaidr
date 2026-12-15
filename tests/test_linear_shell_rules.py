@@ -106,12 +106,17 @@ def _cpu(text):
     return best
 
 
-@pytest.mark.parametrize("name,unit", [("whitespace run", " "), ("dash run", "-")])
+@pytest.mark.parametrize("name,unit", [("whitespace run", " "), ("dash run", "-"),
+                                       # ANSI-C quoting (#44): escapes, spans, and
+                                       # escaped dollars before a span
+                                       ("ANSI-C escapes", "$'\\x41\\101'"),
+                                       ("ANSI-C spans", "$'a'"),
+                                       ("backslashes before a span", "\\\\\\$'b'")])
 def test_the_shell_reading_grows_linearly(name, unit):
     """16x the input may take at most 48x the CPU time, the figure Core uses.
     Best of three, so one descheduled sample does not fail it."""
     def text(n):
-        return "echo " + unit * (n - 7) + " x"
+        return ("echo " + unit * n)[:n - 2] + " x"
     small, large = _cpu(text(4_096)), _cpu(text(65_536))
     ratio = large / max(small, 1e-4)
     assert ratio < 48, (
