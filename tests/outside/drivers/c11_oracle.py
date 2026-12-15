@@ -198,7 +198,9 @@ def _fault_pass(xaidr, mode, enforcement, texts):
         raise RuntimeError("c11 injected classify fault")
 
     for bucket, i, text in texts:
-        wide = {f"k{n}": ("v" if n else text) for n in range(80)}   # > 64 leaves: a bound
+        # a bound: a SQL predicate the reader cannot settle (was 80 values, past
+        # the old 64-value walk, which is 65,536 since answer 29)
+        wide = {"note": text, "query": "DELETE FROM t WHERE f()"}
         rows = [("circuit", breaker.scan_tool_call("run_command", {"command": text})),
                 ("gate", gate.scan_tool_call("run_command", {"command": text})),
                 ("bounds", bounds.scan_tool_call("run_command", wide))]

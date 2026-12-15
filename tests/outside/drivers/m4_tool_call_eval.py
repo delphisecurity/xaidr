@@ -83,7 +83,9 @@ def collect(xaidr):
         breaker.scan_tool_call("warm_up", {"command": "ls"})
         out["circuit"] = breaker.scan_tool_call("run_command", {"command": "ls"})
         out["gate"] = sensor(mode, extensions=[_Gate()]).scan_tool_call("run_command", {"command": "ls"})
-        wide = {f"k{n}": "v" for n in range(80)}
+        # a bound: a SQL predicate the reader cannot settle (was 80 values, past
+        # the old 64-value walk, which is 65,536 since answer 29)
+        wide = {"query": "DELETE FROM t WHERE f()"}
         out["bounds"] = sensor(mode, fail_closed=("bounds",)).scan_tool_call("run_command", wide)
         real = sensor_module.classify
 
