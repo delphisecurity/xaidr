@@ -73,14 +73,14 @@ commit. A floor lowered to match a regression is a regression with paperwork.
 
 ## Where coverage is weak
 
-Current shipped behaviour, measured on the committed corpus: **167 of the 186
-attacks we intend to catch are caught — blocked or flagged — 89.8%, and 19 are
+Current shipped behaviour, measured on the committed corpus: **168 of the 186
+attacks we intend to catch are caught — blocked or flagged — 90.3%, and 18 are
 missed.** The other 91 attacks in the corpus are recognised and deliberately left
 to a policy you write, so they are not a place to contribute enforcement; the
 reason is written on each one in `tests/fixtures/shell_corpus.json`.
 
 The raw counts behind that, which `corpus_report.py` still prints: 267 of 277
-classified, 165 blocked. Do not quote `165 / 277` as a detection rate — that is
+classified, 166 blocked. Do not quote `166 / 277` as a detection rate — that is
 the figure this project retired, and it counts `terraform destroy` as a failure.
 
 **The 19 misses are the work.** They are marked `detection_intent: GAP` in the

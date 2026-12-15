@@ -1,10 +1,10 @@
 """The README's policy-width table must equal what the sensor actually does.
 
     | policy                       | attacks gated | ordinary DevOps gated |
-    | none (shipped default)       | 165 of 277    | 0 of 38               |
-    | impact_tier: [critical]      | 188 of 277    | 0 of 38               |
-    | impact_tier: [critical, high]| 253 of 277    | 4 of 38               |
-    | impact_class: all ten        | 265 of 277    | 5 of 38               |
+    | none (shipped default)       | 166 of 277    | 0 of 38               |
+    | impact_tier: [critical]      | 189 of 277    | 0 of 38               |
+    | impact_tier: [critical, high]| 254 of 277    | 4 of 38               |
+    | impact_class: all ten        | 266 of 277    | 5 of 38               |
 
 Eight published figures, plus "benign commands stay at 0 of 78 under every
 policy width above". Until `scripts/policy_width_report.py` they had no
@@ -50,7 +50,7 @@ def measured():
     return policy_width_report.measure()
 
 
-# `| impact_tier: [critical] | 188 of 277 | 0 of 38 |`, and the "none" row whose
+# `| impact_tier: [critical] | 189 of 277 | 0 of 38 |`, and the "none" row whose
 # attacks cell carries a trailing clause.
 _ROW = re.compile(
     r"^\|\s*(?P<policy>[^|]+?)\s*\|\s*(?:\*\*)?(?P<a>\d+) of (?P<an>\d+)"

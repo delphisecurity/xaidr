@@ -55,15 +55,24 @@ def test_head_moves_no_action_between_value_origin_modes(installed):
     assert installed["modes_identical"] is True, installed["mode_diffs"]
 
 
-@pytest.mark.parametrize("url", ["http://0x_A9FEA9FE/", "http://0_251.254.169.254/",
-                                 "169.254.169.254./latest"])
+@pytest.mark.parametrize("url", ["http://0x_A9FEA9FE/", "169.254.169.254./latest"])
 def test_spellings_no_resolver_reads_are_not_link_local(installed, url):
     assert installed["lines"][url].startswith("allowed"), installed["lines"][url]
 
 
+def test_a_url_the_whatwg_algorithm_refuses_is_read_as_unparsed(installed):
+    """`0_251` is not an IPv4 part, and the last label ends in a number, so the
+    WHATWG algorithm refuses the URL: it is no address, and it is unparsed."""
+    line = installed["lines"]["http://0_251.254.169.254/"]
+    assert "net.metadata_link_local" not in line and "net.unparsed_url" in line, line
+
+
 def test_arabic_indic_digits_are_no_longer_an_address(installed):
+    """The wheel is installed without the parsers extra, so a non-ASCII host is
+    read as unparsed by the stdlib reader. It is no address either way."""
     url = "http://١٦٩.٢٥٤.١٦٩.٢٥٤/latest"
-    assert installed["lines"][url].startswith("allowed"), installed["lines"][url]
+    line = installed["lines"][url]
+    assert "net.metadata_link_local" not in line and "net.unparsed_url" in line, line
 
 
 def test_the_fullwidth_digit_form_url_parse_caught_before_m3_stays_caught(installed):

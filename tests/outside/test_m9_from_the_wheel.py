@@ -80,7 +80,10 @@ paths["circuit"] = (repr(s.scan_tool_call("run_command", {"command": "ls"})), to
 s, ev = sensor(value_origin="record", extensions=[Gate()])
 paths["gate"] = (repr(s.scan_tool_call("run_command", {"command": "ls"})), tool(ev))
 s, ev = sensor(value_origin="record", fail_closed=("bounds",), value_origin_wire="v2")
-paths["fail_closed"] = (repr(s.scan_tool_call("run_command", {f"k{n}": "v" for n in range(80)})), tool(ev))
+# 80 leaves: past value origin's 64-leaf bound (argument_bound). The
+# classifier's value walk reads 65,536 since answer 29, so its bound is hit by
+# a SQL predicate it cannot settle.
+paths["fail_closed"] = (repr(s.scan_tool_call("run_command", dict({f"k{n}": "v" for n in range(80)}, query="DELETE FROM t WHERE f()"))), tool(ev))
 s, ev = sensor(value_origin="record")
 real = sensor_module.classify
 def boom(*a, **k):

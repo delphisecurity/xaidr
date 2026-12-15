@@ -226,16 +226,18 @@ than a prefix on one; its `-c` payload is still expanded, so
 **`-c` payloads are expanded.** `bash -c 'cat /etc/shadow'` produces two
 segments, the outer `bash` and the nested `cat`, so the credential read inside
 the payload is visible rather than hidden behind an interpreter. Nesting is
-expanded two levels deep; a third is marked as an approximation instead of
-recursing without bound. A payload for a non-shell interpreter (`python3 -c`,
+expanded four levels deep; a fifth is not read, and the segment is reported as
+not read whole, instead of recursing without bound. A payload for a non-shell interpreter (`python3 -c`,
 `perl -e`) is source code in another language, so shell-tokenizing it yields
 approximate names. Those segments are marked degraded and may contribute a class
 but never alone justify a `critical` tier.
 
-**Bounds, stated honestly.** Input is truncated at 16,384 characters rather than
-rejected, because a large command is still worth the verdict its first 16 KB
-earns. A line splits into at most 64 segments and each segment into at most 512
-tokens. Every bound that bites is recorded on the parse, and malformed input
+**Bounds, stated honestly.** Input is read up to 65,536 characters, a line
+splits into at most 1,024 segments, each segment into at most 4,096 tokens, and
+a segment carries at most 16 heredocs of at most 4,096 lines each. A 400-line
+build script is read whole. Every bound that bites is recorded on the parse (the
+segment's `degraded_reasons` names it), the segment it cut is reported as not
+read whole (`shell.over_cap`, execute/critical), and malformed input
 (unbalanced quotes, control bytes, a non-string) degrades to a best-effort result
 rather than raising: the parser never throws into your agent.
 

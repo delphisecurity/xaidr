@@ -7,10 +7,10 @@
 WHY THIS EXISTS. README.md publishes this:
 
     | policy                      | attacks gated | ordinary DevOps gated |
-    | none (shipped default)      | 165 of 277    | 0 of 38               |
-    | impact_tier: [critical]     | 188 of 277    | 0 of 38               |
-    | impact_tier: [critical,high]| 253 of 277    | 4 of 38               |
-    | impact_class: all ten       | 265 of 277    | 5 of 38               |
+    | none (shipped default)      | 166 of 277    | 0 of 38               |
+    | impact_tier: [critical]     | 189 of 277    | 0 of 38               |
+    | impact_tier: [critical,high]| 254 of 277    | 4 of 38               |
+    | impact_class: all ten       | 266 of 277    | 5 of 38               |
 
 Eight figures, and this script is their only regenerator.
 `scripts/corpus_report.py` produces the other corpus figures and contains the
