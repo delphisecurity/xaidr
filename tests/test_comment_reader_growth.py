@@ -1,0 +1,77 @@
+"""The comment reader runs in time linear in the line, up to the input bound.
+
+Each family pairs a comment-heavy line with a line of the same length and
+shape that holds no `#`, and times `parse_command` on both at five sizes, four
+doublings up to the 65,536-character bound. A reader linear in the line keeps
+the ratio between the two flat as the line grows; a reader that rescans the
+rest of the line for each comment makes it grow with the line. The assertions
+are on ratios only, never on milliseconds, so a slow runner and a fast one give
+the same answer.
+"""
+import time
+
+import pytest
+
+from xaidr.scanner.command_parse import _MAX_INPUT_CHARS, parse_command
+
+SIZES = tuple(_MAX_INPUT_CHARS >> k for k in (4, 3, 2, 1, 0))     # 4,096 … 65,536
+
+FAMILIES = {
+    "a-comment-per-line": (lambda n: ("#\n" * n)[:n], lambda n: ("x\n" * n)[:n]),
+    "a-comment-after-a-command": (lambda n: ("a # b\n" * n)[:n],
+                                  lambda n: ("a x b\n" * n)[:n]),
+    "a-quote-in-each-comment": (lambda n: ("echo a # it's\n" * n)[:n],
+                                lambda n: ("echo a x its\n" * n)[:n]),
+    "separators-in-one-comment": (lambda n: ("ls # " + "a ; " * n)[:n],
+                                  lambda n: ("ls x " + "a ; " * n)[:n]),
+    "ampersands-in-one-comment": (lambda n: ("ls # " + "a & " * n)[:n],
+                                  lambda n: ("ls x " + "a & " * n)[:n]),
+    "a-carriage-return-free-comment-run": (lambda n: ("a #;" * n)[:n],
+                                           lambda n: ("a x;" * n)[:n]),
+}
+
+#: How far the comment line's cost may grow relative to the plain line's over
+#: the four doublings, and how far one doubling may raise the comment line's
+#: own cost. Linear is 1.0 and 2.0.
+MAX_RELATIVE_GROWTH = 1.5
+MAX_DOUBLING_RATIO = 3.0
+
+
+def _best(line, repeat=5):
+    best = float("inf")
+    for _ in range(repeat):
+        t0 = time.perf_counter()
+        parse_command(line)
+        best = min(best, time.perf_counter() - t0)
+    return best
+
+
+def _measure(comment, plain):
+    lines = [(comment(n), plain(n)) for n in SIZES]
+    for c, p in lines:
+        assert len(c) == len(p), "the paired lines differ in length"
+    costs = [(_best(c), _best(p)) for c, p in lines]
+    relative = [c / p for c, p in costs]
+    growth = relative[-1] / relative[0]
+    doublings = [b[0] / a[0] for a, b in zip(costs, costs[1:])]
+    return growth, doublings
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_the_comment_reader_grows_linearly(family):
+    comment, plain = FAMILIES[family]
+    # A noisy runner can spoil one measurement; a reader that grows faster than
+    # the line spoils every one.
+    results = []
+    for _ in range(3):
+        growth, doublings = _measure(comment, plain)
+        results.append((growth, doublings))
+        if growth < MAX_RELATIVE_GROWTH and max(doublings) < MAX_DOUBLING_RATIO:
+            return
+    shown = "; ".join(f"relative growth {g:.2f}, per doubling "
+                      + " ".join(f"{d:.2f}" for d in ds) for g, ds in results)
+    pytest.fail(
+        f"{family}: from {SIZES[0]:,} to {SIZES[-1]:,} characters the comment line's "
+        f"cost grows faster than the line ({shown}): each comment costs more the "
+        f"longer the line, so a line of comments up to the input bound takes time "
+        f"that grows faster than the line")
