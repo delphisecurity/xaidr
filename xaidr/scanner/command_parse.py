@@ -753,9 +753,12 @@ def _split_segments(text: str) -> List[tuple]:
                          comment_at))
         if sep_next == "&":
             if chain is None:
-                chain = [seg_start, comment_at]
+                chain = [seg_start, comment_at, len(segments) - 1]
         elif chain is not None:
-            if len(segments) < _MAX_SEGMENTS - 1:
+            # Only a run that joins two commands or more reads differently as
+            # one: a trailing `&` joins nothing.
+            joined = sum(1 for seg in segments[chain[2]:] if seg[1].strip())
+            if joined > 1 and len(segments) < _MAX_SEGMENTS - 1:
                 # On a line of its own, so it forms no shape with its neighbours.
                 segments.append(("\n", text[chain[0]:end], [], "", chain[1]))
             chain = None

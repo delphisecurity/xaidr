@@ -31,7 +31,9 @@ fixture row is only ever compared with the input it was recorded for.
     cd / && <venv>/bin/python -I <clone>/scripts/reading_floor.py \\
         --check <clone>/tests/fixtures/reading_floor.json --pools <clone>
 
-`tests/test_reading_floor.py` runs the comparison in the test session.
+`--record` and `--check` refuse a source tree, as `corpus_diff.py --dump` does:
+`xaidr.__file__` must be in site-packages. `tests/test_reading_floor.py` runs
+the comparison in the test session, against the code under test.
 
 Standard library and `xaidr` only. No network. Null reporter throughout.
 """
@@ -452,8 +454,6 @@ class _NullReporter:
 
 def observe(cases):
     """``{id: [hash, class, tier, action]}`` from the sensor this interpreter imports."""
-    import logging
-    logging.disable(logging.CRITICAL)
     from xaidr import Sensor
     from xaidr.authz import classify
 
@@ -500,9 +500,19 @@ def main(argv=None) -> int:
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--record", metavar="OUT")
     group.add_argument("--check", metavar="FIXTURE")
+    ap.add_argument("--allow-source-tree", action="store_true",
+                    help="skip the site-packages assertion (for a source-tree smoke run)")
     args = ap.parse_args(argv)
 
+    import logging
+    logging.disable(logging.CRITICAL)
     import xaidr
+    # Run from a source tree, Python imports `./xaidr/` before any installed
+    # copy, and the floor would describe the tree being edited.
+    if "site-packages" not in xaidr.__file__ and not args.allow_source_tree:
+        print(f"refusing to read from a source tree: {xaidr.__file__}\n"
+              f"run under an installed xaidr, at a neutral cwd, with -I")
+        return 2
     cases = build_cases(args.pools)
     rows = observe(cases)
     if args.record:
