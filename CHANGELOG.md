@@ -84,7 +84,7 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
   `arguments.commands_not_read_whole`.
 - Arguments that are not an object are read as a value: a string, list or tuple
-  as the value of `args`, a number or boolean as its text. Any other value is
+  as the value of `args`. Any other value, a number or a boolean included, is
   not read: `classify()` gives the strict class, `classify_call_reading()` names
   `arguments.not_read`, and `scan_tool_call` blocks it (in monitor mode, flags
   it).

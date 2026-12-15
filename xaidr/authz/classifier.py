@@ -371,18 +371,17 @@ NOT_READ = object()
 
 
 def read_arguments(arguments):
-    """The arguments as the readers read them. ``None`` and an object
-    (``Mapping``) are read as they are. A string, list or tuple is read as the
-    value of an ``args`` key, and a number or a boolean as its text, so a
-    command passed as the whole arguments value is read as one. Anything else
-    returns ``NOT_READ``: a call no reader reads, which is never let through as
-    read. Never raises."""
+    """The arguments as the readers read them. ``None`` (a call with no
+    arguments) and an object (``Mapping``) are read as they are. A string, list
+    or tuple is read as the value of an ``args`` key, so a command passed as the
+    whole arguments value is read as one. Anything else, a number and a boolean
+    included, returns ``NOT_READ``: a call no reader reads, which is never let
+    through as read (Ani, 10 Dec 2026, answer 28: "A number, boolean or null as
+    arguments blocks in both engines"). Never raises."""
     if arguments is None or isinstance(arguments, Mapping):
         return arguments
     if isinstance(arguments, (str, list, tuple)):
         return {"args": arguments}
-    if isinstance(arguments, (bool, int, float)):
-        return {"args": str(arguments)}
     return NOT_READ
 
 

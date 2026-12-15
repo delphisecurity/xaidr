@@ -2797,8 +2797,8 @@ class DelphiSensor:
         if _arguments_too_deep(arguments):
             return self._unread_call_result(_ARGUMENTS_TOO_DEEP, name, **extra)
         # Arguments that are not an object are read as a value (a string, list
-        # or tuple as the value of `args`, a number or boolean as its text);
-        # a value no reader reads is a call not read. The gates hash the
+        # or tuple as the value of `args`); any other value, a number or a
+        # boolean included, is a call not read. The gates hash the
         # arguments as the caller passed them.
         read = _read_arguments(arguments)
         if read is _NOT_READ:

@@ -1,10 +1,11 @@
 """A tool call whose arguments are not an object is read as a value.
 
-A string, list or tuple is read as the value of an ``args`` key; a number or a
-boolean as its text. ``None`` is a call with no arguments and an object is read
-as it is. Anything else is a call the readers could not read: blocked, or
-flagged by a monitoring sensor, with the rule ``arguments.not_read``. No form of
-arguments makes the scan fail open.
+A string, list or tuple is read as the value of an ``args`` key. ``None`` is a
+call with no arguments and an object is read as it is. Anything else, a number
+and a boolean included (Ani, 10 Dec 2026, answer 28: "A number, boolean or null
+as arguments blocks in both engines"), is a call the readers could not read:
+blocked, or flagged by a monitoring sensor, with the rule
+``arguments.not_read``. No form of arguments makes the scan fail open.
 """
 import pytest
 
@@ -38,8 +39,8 @@ def test_a_command_carried_as_bare_arguments_is_read(sensor, arguments, want_cla
         "the scan does not read them and the command runs")
 
 
-@pytest.mark.parametrize("arguments", ["status", ["ls", "-la"], 42, 2.5, True, False, None, {}],
-                         ids=["string", "list", "int", "float", "true", "false", "none", "empty"])
+@pytest.mark.parametrize("arguments", ["status", ["ls", "-la"], None, {}],
+                         ids=["string", "list", "none", "empty"])
 def test_an_ordinary_bare_value_is_allowed(sensor, arguments):
     r = sensor.scan_tool_call("lookup", arguments)
     assert r.action == "allowed", (
@@ -51,8 +52,10 @@ class _Opaque:
     pass
 
 
-@pytest.mark.parametrize("arguments", [b"rm -rf /etc", _Opaque(), {1, 2}],
-                         ids=["bytes", "object", "set"])
+@pytest.mark.parametrize("arguments", [b"rm -rf /etc", _Opaque(), {1, 2},
+                                       42, 0, 2.5, float("nan"), True, False],
+                         ids=["bytes", "object", "set",
+                              "int", "zero", "float", "nan", "true", "false"])
 def test_a_value_that_cannot_be_read_is_not_read(sensor, monitor, arguments):
     r = sensor.scan_tool_call("run", arguments)
     assert r.action == "blocked" and r.rules == ["arguments.not_read"], (
