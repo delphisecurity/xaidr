@@ -2803,11 +2803,6 @@ class DelphiSensor:
         read = _read_arguments(arguments)
         if read is _NOT_READ:
             return self._unread_call_result(_ARGUMENTS_NOT_READ, name, **extra)
-        # Any other Mapping is read as a dictionary: its depth is measured as
-        # read, since the measure above counts dictionaries, lists and tuples.
-        if read is not arguments and not isinstance(arguments, (str, list, tuple)) \
-                and _arguments_too_deep(read):
-            return self._unread_call_result(_ARGUMENTS_TOO_DEEP, name, **extra)
         # A call the command walk cannot read whole within its bounds is not
         # read: a command past the bound would otherwise run unread.
         if not _commands_read_whole(read):

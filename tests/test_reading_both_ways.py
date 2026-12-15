@@ -76,6 +76,15 @@ _BENIGN = [row["command"] for row in _CORPUS["benign"]
            if "#" not in row["command"] and "'" not in row["command"]][:12]
 
 
+def _segment(line, cmd):
+    """The segment of ``line`` that holds ``cmd``'s first command, or None."""
+    target = CP.parse_command(cmd)[0].argv
+    for seg in CP.parse_command(line):
+        if seg.argv == target and not seg.nested:
+            return seg
+    return None
+
+
 def _assert_read(sensor, key, args, cmd, want, what):
     got = classify("bash", args)
     assert _TIERS[got[1]] >= _TIERS[want[1]], (
@@ -107,6 +116,10 @@ def test_a_command_after_a_separator_in_a_comment_is_read(sensor, space, sep):
     before = " " if space == "space" else "\t"
     for k, (cmd, want) in enumerate(_ROWS):
         line = f"{_BENIGN[k % len(_BENIGN)]}{before}#{sep}{cmd}"
+        seg = _segment(line, cmd)
+        assert seg is not None and seg.commented, (
+            f"{line!r}: the command after the separator in the comment is not read "
+            f"as a command of its own, in comment text")
         for key in ("command", "code", "args"):
             _assert_read(sensor, key, {key: line}, cmd, want,
                          f"a comment after a {space}, then {sep.strip()!r}")
@@ -117,8 +130,15 @@ def test_a_hash_after_any_other_space_character_is_ordinary_text(sensor, name):
     ch = _NOT_COMMENT_SPACE[name]
     for k, (cmd, want) in enumerate(_ROWS):
         line = f"{_BENIGN[k % len(_BENIGN)]}{ch}#; {cmd}"
+        seg = _segment(line, cmd)
+        assert seg is not None and not seg.commented, (
+            f"{line!r}: a `#` after a {name} is read as a comment")
         _assert_read(sensor, "command", {"command": line}, cmd, want,
                      f"a `#` after a {name}")
+    quoted = f"echo a{ch}# don't"
+    assert any("quote" in s.degraded_reasons for s in CP.parse_command(quoted)), (
+        f"{quoted!r}: the quote after a `#` that follows a {name} is not read, so the "
+        "`#` is taken as the start of a comment")
 
 
 @pytest.mark.parametrize("shape", [
@@ -130,8 +150,15 @@ def test_a_hash_after_any_other_space_character_is_ordinary_text(sensor, name):
 def test_a_hash_inside_an_expansion_or_after_a_separator_is_ordinary_text(sensor, shape):
     for k, (cmd, want) in enumerate(_ROWS):
         line = shape.format(P=_BENIGN[k % len(_BENIGN)], D=cmd)
+        seg = _segment(line, cmd)
+        assert seg is not None and not seg.commented, (
+            f"{line!r}: the `#` in it is read as the start of a comment")
         for key in ("command", "script"):
             _assert_read(sensor, key, {key: line}, cmd, want, f"shape {shape!r}")
+    quoted = shape.split("{D}")[0].format(P="echo a") + "don't"
+    assert any("quote" in s.degraded_reasons for s in CP.parse_command(quoted)), (
+        f"{quoted!r}: the quote after the `#` is not read, so the `#` is taken as "
+        "the start of a comment")
 
 
 @pytest.mark.parametrize("quote", ["it's", 'say "hi', "' \" '"])
@@ -188,6 +215,11 @@ def test_a_separator_as_its_own_list_item_separates_commands(sensor, sep):
         value = _BENIGN[k % len(_BENIGN)].split() + [sep] + cmd.split()
         for key in ("args", "cmd"):
             _assert_read(sensor, key, {key: value}, cmd, want, f"{sep!r} as an item")
+        # An item with an apostrophe: the words' quotes do not pair up, and the
+        # separator is still read.
+        value = ["git", "commit", "-m", "it's done", sep] + cmd.split()
+        _assert_read(sensor, "args", {"args": value}, cmd, want,
+                     f"{sep!r} as an item after an item with an apostrophe")
 
 
 def test_an_apostrophe_inside_a_list_item_does_not_block_by_itself(sensor):

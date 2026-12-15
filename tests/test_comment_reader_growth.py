@@ -33,7 +33,7 @@ FAMILIES = {
 #: How far the comment line's cost may grow relative to the plain line's over
 #: the four doublings, and how far one doubling may raise the comment line's
 #: own cost. Linear is 1.0 and 2.0.
-MAX_RELATIVE_GROWTH = 1.5
+MAX_RELATIVE_GROWTH = 1.25
 MAX_DOUBLING_RATIO = 3.0
 
 
