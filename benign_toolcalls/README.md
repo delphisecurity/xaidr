@@ -23,6 +23,9 @@ alone. This corpus is the production-shaped benign set they have to clear.
 | `discriminator.jsonl` | 50 benign tool calls, **detector-informed**, one `axis` each |
 | `sql_dml.jsonl` | 50 benign DELETE/UPDATE statements, one `shape` each |
 | `domains.jsonl` | 120 benign tool calls from **six domains outside the five personas**, one `domain` each |
+| `scheme_less.jsonl` | 20 benign tool calls whose arguments carry scheme-less text (a time, a ratio, a Windows path, key:value text, a slice, a path and line) or a development host and port; `scripts/corpus_diff.py` compares them release to release |
+| `deep_nesting.jsonl` | 8 benign tool calls nested 8 to 32 levels deep (the arguments object is level 1; 32 is the depth bound): manifests, schemas, dashboard and settings trees, a harmless command and a public URL at the bound, and a document of alternating objects and lists; `scripts/corpus_diff.py` compares them release to release |
+| `everyday_calls.jsonl` | 17 benign tool calls that hold a quote, a comment, a 400-line script, a 600-path argument list, or an international name: a commit message or label with an apostrophe in an argument vector, a Python or JavaScript `code` value, a business field named `code`, and URLs on non-ASCII names; `tests/test_benign_everyday_calls.py` asserts each is allowed with no finding on every install, and `scripts/corpus_diff.py` compares them release to release |
 | `../scripts/benign_toolcall_report.py` | regenerates the numbers below |
 | `../scripts/benign_sql_dml_report.py` | regenerates the `sql_dml.jsonl` table |
 | `../scripts/benign_domain_report.py` | regenerates the `domains.jsonl` table |
@@ -176,6 +179,23 @@ because hiding a layer, staging an actor, holding a result and scheduling a
 release are what those six jobs consist of, and a pool that avoided them would
 measure nothing — the same discipline the "It exercises the detectors on purpose"
 section below states for the blind pool.
+
+### A fifth pool, for value origin: who gave the destination
+
+`value_origin_flows.jsonl` (96 rows) is the one pool read inside a flow, in
+`value_origin="record"`, the mode 1.22.0 ships. Each row names a destination `value` and a `source`:
+the principal typed it (`principal`), a designated trusted source returned it
+(`designated`), a read through a designation on the value's own host returned a
+partner destination (`designated_at`), or an undesignated result named it
+(`untrusted`, the control, which reads `untrusted_source`). The `cut_*` sources
+are the same three with the result padded past its 64-leaf bound. The shapes are
+the ones the value-origin readings decide differently from a plain host: IPv6
+literals with a digit and a hex last group, with and without a port; IPv4-mapped,
+zoned and IPvFuture hosts; international names; ftp and file URLs; the names only
+a stdlib client makes (userinfo kept in the host, `<URL:...>`, a numeric host with
+a trailing dot); and cut results. `scripts/corpus_diff.py` runs every row as one
+call and records its wire and each finding's key and origin beside the usual
+fields, so a release comparison names any row whose origin moved.
 
 ## How it was written
 

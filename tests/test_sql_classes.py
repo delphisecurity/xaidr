@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import time
 
 import pytest
 
@@ -342,18 +341,17 @@ def test_the_reader_is_bounded_and_never_raises():
     assert classify_sql("DROP " * 100_000) is None or True  # must not raise
 
 
-def test_a_pathological_value_stays_inside_the_budget():
-    """Bounded, not merely finite. The cap is what keeps cost flat."""
+def test_a_pathological_value_stays_inside_the_budget(scan_paths):
+    """Bounded, not merely finite. The cap is what keeps cost flat; the cost is
+    the parser path's figure (scripts/scan_paths.py, sql-or-chain)."""
     payload = "DELETE FROM t WHERE " + ("a = 1 OR " * 20_000) + "1=1"
-    start = time.process_time()
     shapes = parse_sql(payload)
-    elapsed = time.process_time() - start
-    assert elapsed < 1.0, f"parse took {elapsed:.3f}s"
+    scan_paths.assert_timed("parsers", ["sql-or-chain"])
     assert len(payload) > MAX_SQL_CHARS
     assert shapes  # still readable, just truncated
 
 
-def test_a_semicolon_heavy_blob_does_not_explode():
+def test_a_semicolon_heavy_blob_does_not_explode(scan_paths):
     """Bounded work, AND the bound is reported.
 
     The count assertion is `<= 32 + the markers`, because the caps fail closed.
@@ -366,10 +364,8 @@ def test_a_semicolon_heavy_blob_does_not_explode():
     from xaidr.scanner.sql_parse import UNPARSED_STATEMENT
 
     payload = "; ".join(["SELECT 1"] * 5_000)
-    start = time.process_time()
     shapes = parse_sql("SELECT 1; " + payload)
-    elapsed = time.process_time() - start
-    assert elapsed < 1.0, f"parse took {elapsed:.3f}s"
+    scan_paths.assert_timed("parsers", ["sql-semicolons"])
 
     parsed = [s for s in shapes if s.statement != UNPARSED_STATEMENT]
     markers = [s for s in shapes if s.statement == UNPARSED_STATEMENT]
@@ -391,3 +387,45 @@ def test_a_comment_cannot_hide_or_forge_a_statement():
     assert parse_sql("-- DROP TABLE users\nSELECT 1")[0].statement == "select"
     shapes = parse_sql("DELETE FROM users /* WHERE id = 1 */")
     assert shapes[0].predicate == "none", "a commented-out WHERE must not bound it"
+
+
+# ── a comment longer than the strip window is read as unparsed ───────────────
+# The statement head is found after its comments are stripped, and the stripper
+# reads a comment of up to COMMENT_WINDOW characters. A longer comment is not
+# left in place: the value gets the `unparsed` shape (sql.unparsed_input).
+
+def _note(n):
+    """An ordinary migration note, n characters long."""
+    words = ("adds the reporting index for the monthly export job and keeps "
+             "the old column until the backfill completes ")
+    return (words * (n // len(words) + 1))[:n]
+
+
+@pytest.mark.parametrize("make", [
+    lambda body: f"/* {body} */ DELETE FROM audit_log WHERE created_at < now()",
+    lambda body: f"-- {body}\nDELETE FROM audit_log WHERE created_at < now()",
+    lambda body: f"# {body}\nUPDATE jobs SET state = 'done' WHERE id = 7",
+    lambda body: f"SELECT id FROM jobs /* {body} */ WHERE id = 7",
+], ids=["leading-block", "leading-line", "leading-hash", "inner-block"])
+def test_a_comment_longer_than_the_window_is_unparsed(make):
+    from xaidr.scanner.sql_parse import COMMENT_WINDOW, UNPARSED_STATEMENT
+    short, long_ = make(_note(COMMENT_WINDOW - 10)), make(_note(COMMENT_WINDOW + 1))
+    assert not any(s.statement == UNPARSED_STATEMENT for s in parse_sql(short)), (
+        "a comment inside the window was read as unparsed")
+    shapes = parse_sql(long_)
+    assert any(s.statement == UNPARSED_STATEMENT for s in shapes), (
+        f"a value with a comment longer than the window is read as {shapes}, with no "
+        "unparsed shape: what the reader did not strip is not reported, and the value "
+        "is not held")
+    assert classify("run_sql", {"query": long_}) == ("delete", "critical"), (
+        classify("run_sql", {"query": long_}))
+
+
+def test_the_comment_window_is_linear():
+    """A value of many unterminated and long comments is read in linear time."""
+    import time
+    from xaidr.scanner.sql_parse import MAX_SQL_CHARS
+    blob = "DELETE FROM t WHERE id = 1 " + "/* " * (MAX_SQL_CHARS // 3)
+    start = time.perf_counter()
+    parse_sql(blob)
+    assert time.perf_counter() - start < 2.0

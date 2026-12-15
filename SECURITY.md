@@ -78,8 +78,8 @@ to embed:
 **Not in scope, and this is the important half.**
 
 - **A missed detection is not a vulnerability.** The shipped ruleset catches —
-  blocks or flags — 167 of the 186 attacks in the committed corpus that it
-  *intends* to catch, 89.8%, and misses 19. That number and the 19 are published
+  blocks or flags — 168 of the 186 attacks in the committed corpus that it
+  *intends* to catch, 90.3%, and misses 18. That number and the 18 are published
   in [Coverage and limitations](README.md#coverage-and-limitations) precisely so
   that nobody has to discover them by surprise. A command we do not catch is a
   known, measured, open gap. Please file it as a normal issue so it can be

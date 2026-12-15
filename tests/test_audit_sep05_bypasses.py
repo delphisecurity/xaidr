@@ -804,9 +804,12 @@ def test_a_long_prefix_cannot_hide_the_statement_after_it(prefix):
 
 
 def test_the_character_cap_boundary_is_exact():
-    """One char under the cap parses normally; one char over reports the cap."""
-    head = "SELECT 1; /* "
-    tail = " */ " + DESTRUCTIVE
+    """One char under the cap parses normally; one char over reports the cap.
+
+    The padding is a string literal: a comment this long is read as unparsed on
+    its own (sql_parse.COMMENT_WINDOW), and this test is about the character cap."""
+    head = "SELECT '"
+    tail = "'; " + DESTRUCTIVE
     pad_to = MAX_SQL_CHARS - len(head) - len(tail)
     under = head + "x" * pad_to + tail
     over = head + "x" * (pad_to + 1) + tail

@@ -275,14 +275,19 @@ def test_tool_name_classification_unchanged(tool_name, expected_class):
     assert classify(tool_name, {})[0] == expected_class
 
 
-def test_tool_name_wins_over_command_argument():
-    """A tool that already classifies keeps its answer.
+def test_tool_name_wins_over_a_milder_command_argument():
+    """A tool that already classifies keeps its answer when what it runs is not
+    stronger: the command can only raise a tool-name class, never lower it."""
+    assert classify("delete_user", {"command": "ls -la"}) == classify("delete_user", {}), (
+        "a milder command lowered the tool-name classification")
 
-    Command classification runs ONLY when the tool name told us nothing, so no
-    existing classification can regress.
-    """
-    impact_class, _ = classify("delete_user", {"command": "cat ~/.ssh/id_rsa"})
-    assert impact_class == "delete", f"tool_name classification was overridden: {impact_class}"
+
+def test_a_stronger_command_argument_raises_a_tool_name_class():
+    """The shell stage also runs after a tool-name rule matched, and raises."""
+    name_only = classify("delete_user", {})
+    found = classify("delete_user", {"command": "cat ~/.ssh/id_rsa"})
+    assert found == ("credential_access", "critical") and name_only[1] != "critical", (
+        name_only, found)
 
 
 def test_unknown_tool_without_a_command_arg_is_unchanged():

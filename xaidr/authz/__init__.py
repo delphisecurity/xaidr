@@ -1,6 +1,6 @@
 """Action authorization — impact classification + local policy evaluation."""
 
-from .classifier import classify
+from .classifier import CallReading, ClassReading, classify, classify_call_reading
 from .policy import (
     AuthzDecision,
     PolicyVerdict,
@@ -11,6 +11,6 @@ from .policy import (
 )
 
 __all__ = [
-    "classify", "AuthzDecision", "PolicyVerdict", "build_request", "evaluate",
+    "classify", "classify_call_reading", "CallReading", "ClassReading", "AuthzDecision", "PolicyVerdict", "build_request", "evaluate",
     "explain_action_policy", "parse_action_policy",
 ]
