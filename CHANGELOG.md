@@ -83,6 +83,10 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   up to 65,536 containers and 1,024 command lines; a call past either is not
   read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
   `arguments.commands_not_read_whole`.
+- Two shell rules read in linear time: `exec.temp_path_binary` on a run of
+  whitespace and `combo.cron_fetch_exec_install` on a run of dashes backtracked
+  quadratically (65,536 dashes took about 30 s of CPU; now about 0.15 s). The
+  rewritten patterns match exactly what the old ones matched.
 - A call's string values are read up to 65,536 (was 64), the bound the
   command walk reads to. A call with more reads none of its values: `classify()`
   gives delete/critical and `classify_call_reading()` names only

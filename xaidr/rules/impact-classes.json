@@ -334,7 +334,7 @@
             "printf",
             "cat"
           ],
-          "args_pattern": "(?i)@reboot|@daily|@hourly|[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s"
+          "args_pattern": "(?i)@reboot|@daily|@hourly|(?<![\\d*/,-])[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s+[\\d*/,-]+\\s"
         },
         "and_any": {
           "name": [
@@ -1616,7 +1616,7 @@
         "impact_tier": "high",
         "comment": "Running a binary out of a world-writable temp directory.",
         "match": {
-          "raw_pattern": "(?:^|\\s|&&|;)\\s*(?:/tmp/|/var/tmp/|/dev/shm/)\\S+"
+          "raw_pattern": "(?:^|(?<=[\\s;])|(?<=&&))(?:/tmp/|/var/tmp/|/dev/shm/)\\S+"
         }
       },
       {
