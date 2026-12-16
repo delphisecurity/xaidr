@@ -187,7 +187,10 @@ def test_the_splitter_and_the_tokenizer_take_one_comment_decision():
         for sep, raw, _h, _r, at in CP._split_segments(line):
             tokens, degraded = CP._tokenize(raw, at)
             if at >= 0:
-                assert tokens[-len(raw[at:].split()):] == raw[at:].split(), (line, raw, at)
+                # Comment text is read by `_comment_words`: as the shell reads
+                # it when its quotes pair up, else word by word.
+                words = CP._comment_words(raw[at:])
+                assert tokens[len(tokens) - len(words):] == words, (line, raw, at)
             assert not degraded or "'" in (raw if at < 0 else raw[:at]), (
                 f"{line!r}: segment {raw!r} is degraded although its only quotes are "
                 "in comment text the splitter found")

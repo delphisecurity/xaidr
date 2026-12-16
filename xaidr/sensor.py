@@ -3104,14 +3104,18 @@ class DelphiSensor:
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
             for shell_command in _extract_shell_commands(arguments or {}):
-                rebuilt = _reconstruct_command(shell_command)
-                if rebuilt and rebuilt != shell_command:
-                    rebuilt = self._arg_normalizer().normalize(rebuilt)
-                    danger.extend(
-                        t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
-                        if t.category in _TOOL_ARG_KEEP_CATEGORIES
-                        and t.rule not in {x.rule for x in danger}
-                    )
+                # Two reconstructions: the line as the shell reads it, and the
+                # whole text with `#` an ordinary character (empty when that
+                # reading adds nothing or its quotes do not pair up).
+                for rebuilt in (_reconstruct_command(shell_command),
+                                _reconstruct_command(shell_command, comments=False)):
+                    if rebuilt and rebuilt != shell_command:
+                        rebuilt = self._arg_normalizer().normalize(rebuilt)
+                        danger.extend(
+                            t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
+                            if t.category in _TOOL_ARG_KEEP_CATEGORIES
+                            and t.rule not in {x.rule for x in danger}
+                        )
                 # STRUCTURAL findings from the impact-class ruleset. Everything
                 # above — raw string and reconstruction alike — is still a REGEX
                 # over text, so it recognises spellings. These findings come from

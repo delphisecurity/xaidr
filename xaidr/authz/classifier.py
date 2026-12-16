@@ -549,6 +549,65 @@ def classify_command(command: str) -> Optional[tuple]:
     return (found[0], found[1]) if found else None
 
 
+def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for one reading of a line, its
+    parsed ``segments``, or ``None``. With ``alternative``, the segments are a
+    second reading of the line (:func:`whole_text_reading`): a class from it
+    counts only when it is at least the class the call has with no command
+    class, as a class from comment text does."""
+    best_clean: Optional[tuple] = None      # from non-degraded segments
+    best_any: Optional[tuple] = None
+    over = _over_cap_rule()
+    # Comment text is read both ways, and the stricter reading wins: a
+    # class from a segment of comment text counts when it is at least the
+    # class the call has with no command class.
+    floor = _TIER_ORDER.get(
+        (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
+    for seg in segments:
+        if _is_over_cap(seg):
+            strict = (_detail(_shell_raised()) if _raised_reason(seg) else
+                      (over.get("impact_class", "execute"),
+                       over.get("impact_tier", "critical"), over.get("id")))
+            best_any = _better(best_any, strict)
+            best_clean = _better(best_clean, strict)
+        found = _classify_segment(seg)
+        if found is None:
+            continue
+        if (alternative or getattr(seg, "commented", False)) and \
+                _TIER_ORDER.get(found[1], -1) < floor:
+            continue
+        best_any = _better(best_any, found)
+        if not seg.parse_degraded:
+            best_clean = _better(best_clean, found)
+
+    # Cross-segment combinations (curl|bash, env|grep token): neither half
+    # alone carries the finding, the relationship between them does.
+    for combo in (_RULESET.get("command_classifiers") or {}).get("combinations") or []:
+        when, and_ = combo.get("when_any"), combo.get("and_any")
+        if not isinstance(when, dict) or not isinstance(and_, dict):
+            continue
+        if any(_segment_matches(when, s) for s in segments) and \
+           any(_segment_matches(and_, s) for s in segments):
+            found = (combo.get("impact_class", "unknown"),
+                     combo.get("impact_tier", "medium"), combo.get("id"))
+            if alternative and _TIER_ORDER.get(found[1], -1) < floor:
+                continue
+            best_any = _better(best_any, found)
+            if any(not s.parse_degraded for s in segments):
+                best_clean = _better(best_clean, found)
+
+    if best_any is None:
+        return None
+
+    # A non-shell interpreter's payload may name a class but may not alone
+    # justify critical.
+    if best_any[1] == "critical" and (
+        best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
+    ):
+        return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
+    return (best_any[0], best_any[1], best_any[2])
+
+
 def _classify_command_detail(command: str) -> Optional[tuple]:
     """``(impact_class, impact_tier, rule_id)`` for a shell command line.
 
@@ -560,60 +619,19 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
     class with the rule id ``SHELL_READER_RAISED``.
     """
     try:
-        from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import parse_command, whole_text_reading
 
         segments = parse_command(command)
         if not segments:
             return None
-
-        best_clean: Optional[tuple] = None      # from non-degraded segments
-        best_any: Optional[tuple] = None
-        over = _over_cap_rule()
-        # Comment text is read both ways, and the stricter reading wins: a
-        # class from a segment of comment text counts when it is at least the
-        # class the call has with no command class.
-        floor = _TIER_ORDER.get(
-            (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
-        for seg in segments:
-            if _is_over_cap(seg):
-                strict = (_detail(_shell_raised()) if _raised_reason(seg) else
-                          (over.get("impact_class", "execute"),
-                           over.get("impact_tier", "critical"), over.get("id")))
-                best_any = _better(best_any, strict)
-                best_clean = _better(best_clean, strict)
-            found = _classify_segment(seg)
-            if found is None:
-                continue
-            if getattr(seg, "commented", False) and _TIER_ORDER.get(found[1], -1) < floor:
-                continue
-            best_any = _better(best_any, found)
-            if not seg.parse_degraded:
-                best_clean = _better(best_clean, found)
-
-        # Cross-segment combinations (curl|bash, env|grep token): neither half
-        # alone carries the finding, the relationship between them does.
-        for combo in (_RULESET.get("command_classifiers") or {}).get("combinations") or []:
-            when, and_ = combo.get("when_any"), combo.get("and_any")
-            if not isinstance(when, dict) or not isinstance(and_, dict):
-                continue
-            if any(_segment_matches(when, s) for s in segments) and \
-               any(_segment_matches(and_, s) for s in segments):
-                found = (combo.get("impact_class", "unknown"),
-                         combo.get("impact_tier", "medium"), combo.get("id"))
-                best_any = _better(best_any, found)
-                if any(not s.parse_degraded for s in segments):
-                    best_clean = _better(best_clean, found)
-
-        if best_any is None:
-            return None
-
-        # A non-shell interpreter's payload may name a class but may not alone
-        # justify critical.
-        if best_any[1] == "critical" and (
-            best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
-        ):
-            return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
-        return (best_any[0], best_any[1], best_any[2])
+        found = _classify_segments(segments)
+        # The whole text read with `#` an ordinary character: the reading of a
+        # line that holds no comment. It adds a class only at or above the
+        # class the call has with no command class, so it can only raise one.
+        whole = whole_text_reading(command)
+        if whole:
+            found = _better(found, _classify_segments(whole, alternative=True))
+        return found
     except Exception:
         # The reader raised: the line is not read, so it gets the strict class.
         if isinstance(command, str) and command.strip():
@@ -652,7 +670,7 @@ def classify_command_findings(command: str) -> list:
     finding.
     """
     try:
-        from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import parse_command, whole_text_reading
 
         segments = parse_command(command)
         if not segments:
@@ -677,26 +695,31 @@ def classify_command_findings(command: str) -> list:
                 "score": float(detect.get("score", 0.0)),
             })
 
-        for seg in segments:
-            if _is_over_cap(seg):
-                _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
-                continue
-            if seg.parse_degraded:
-                continue
-            for rule in cc.get("rules") or []:
-                block = rule.get("match")
-                if isinstance(block, dict) and _segment_matches(block, seg):
-                    _emit(rule)
-                    break               # first match wins, as in classification
+        # Each reading of the line is read on its own, and its findings are
+        # added: the line as the shell reads it, and the whole text with `#`
+        # an ordinary character (`whole_text_reading`, empty when it adds
+        # nothing or its quotes do not pair up).
+        for reading in (segments, whole_text_reading(command)):
+            for seg in reading:
+                if _is_over_cap(seg):
+                    _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
+                    continue
+                if seg.parse_degraded:
+                    continue
+                for rule in cc.get("rules") or []:
+                    block = rule.get("match")
+                    if isinstance(block, dict) and _segment_matches(block, seg):
+                        _emit(rule)
+                        break               # first match wins, as in classification
 
-        clean = [s for s in segments if not s.parse_degraded]
-        for combo in cc.get("combinations") or []:
-            when, and_ = combo.get("when_any"), combo.get("and_any")
-            if not isinstance(when, dict) or not isinstance(and_, dict):
-                continue
-            if any(_segment_matches(when, s) for s in clean) and \
-               any(_segment_matches(and_, s) for s in clean):
-                _emit(combo)
+            clean = [s for s in reading if not s.parse_degraded]
+            for combo in cc.get("combinations") or []:
+                when, and_ = combo.get("when_any"), combo.get("and_any")
+                if not isinstance(when, dict) or not isinstance(and_, dict):
+                    continue
+                if any(_segment_matches(when, s) for s in clean) and \
+                   any(_segment_matches(and_, s) for s in clean):
+                    _emit(combo)
         return findings
     except Exception:
         if isinstance(command, str) and command.strip():

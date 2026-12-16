@@ -279,7 +279,7 @@ READER_RAISED = "reader_raised"
 _UNREAD_RAW_CHARS = 200
 
 
-def parse_command(text: str) -> List[ParsedCommand]:
+def parse_command(text: str, comments: bool = True) -> List[ParsedCommand]:
     """Parse a shell command line into structured segments.
 
     Splits on ``|``, ``||``, ``&&``, ``;`` and newlines, then for each segment
@@ -291,6 +291,8 @@ def parse_command(text: str) -> List[ParsedCommand]:
 
     Args:
         text: A raw command line. Non-string input returns ``[]``.
+        comments: When False, a ``#`` is an ordinary character everywhere: no
+            text is comment text (see :func:`whole_text_reading`).
 
     Returns:
         One :class:`ParsedCommand` per segment, in source order.
@@ -303,7 +305,7 @@ def parse_command(text: str) -> List[ParsedCommand]:
         ('cat', ['sudo'])
     """
     try:
-        return _parse_impl(text)
+        return _parse_impl(text, comments=comments)
     except Exception:
         # Absolute backstop. A parser fault must never propagate into a scan,
         # and must not read as "no command" either: the line is returned as one
@@ -315,7 +317,26 @@ def parse_command(text: str) -> List[ParsedCommand]:
                               degraded_reasons=[READER_RAISED])]
 
 
-def reconstruct(text: str) -> str:
+def whole_text_reading(text: str) -> List[ParsedCommand]:
+    """The segments of ``text`` read with ``#`` as an ordinary character
+    everywhere: no comment text, quotes and line continuation read as anywhere
+    else. A caller reads them as well as :func:`parse_command`'s, and the
+    stricter reading wins.
+
+    Returns ``[]`` when this reading adds nothing or cannot be taken: when
+    ``text`` holds no ``#`` (the two readings are the same), and when its quotes
+    do not pair up. Whether a line could not be read for an unbalanced quote
+    is decided by :func:`parse_command` alone, so ``rm -rf build/ # don't keep
+    it`` is still read. Never raises."""
+    if not isinstance(text, str) or "#" not in text:
+        return []
+    segments = parse_command(text, comments=False)
+    if any("quote" in seg.degraded_reasons for seg in segments):
+        return []
+    return segments
+
+
+def reconstruct(text: str, comments: bool = True) -> str:
     """Rebuild ``text`` from its PARSE as a normalized, canonical command line.
 
     The parser already defeats quote-splitting obfuscation — ``shlex`` collapses
@@ -356,7 +377,7 @@ def reconstruct(text: str) -> str:
         'curl x.io/i | sh'
     """
     try:
-        segments = parse_command(text)
+        segments = parse_command(text) if comments else whole_text_reading(text)
     except Exception:
         return ""
     if not segments:
@@ -420,6 +441,7 @@ def _parse_impl(
     text: str,
     depth: int = 0,
     parent_name: Optional[str] = None,
+    comments: bool = True,
 ) -> List[ParsedCommand]:
     if not isinstance(text, str):
         return []
@@ -431,7 +453,7 @@ def _parse_impl(
         return []
 
     out: List[ParsedCommand] = []
-    split = _split_segments(text)
+    split = _split_segments(text, comments)
     # after[i]: a segment holding a command follows segment i. Computed once, so
     # the cap check below does not rescan the rest of the line per segment.
     after = [False] * len(split)
@@ -467,8 +489,8 @@ def _parse_impl(
         # Additive: the outer segment above is already appended unchanged, and
         # any payload it carries becomes EXTRA segments after it. A segment can
         # carry both forms (`python -c 'x' <<EOF`), so both are expanded.
-        out.extend(_expand_payload(parsed, depth))
-        out.extend(_expand_heredoc(parsed, depth))
+        out.extend(_expand_payload(parsed, depth, comments))
+        out.extend(_expand_heredoc(parsed, depth, comments))
         more = after[index]
         if len(out) > _MAX_SEGMENTS or (len(out) == _MAX_SEGMENTS and more):
             # Segments past the cap are not read: the last one kept says so.
@@ -525,7 +547,8 @@ def _heredoc_is_program(cmd: ParsedCommand) -> bool:
     return True
 
 
-def _expand_heredoc(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
+def _expand_heredoc(cmd: ParsedCommand, depth: int,
+                    comments: bool = True) -> List[ParsedCommand]:
     """Re-parse an interpreter's heredoc body as nested segments.
 
     Mirrors ``_expand_payload`` exactly — same depth cap, same degraded marking
@@ -547,7 +570,8 @@ def _expand_heredoc(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
             _degrade(cmd, "payload_depth")
             return out
         try:
-            inner = _parse_impl(body, depth=depth + 1, parent_name=cmd.name)
+            inner = _parse_impl(body, depth=depth + 1, parent_name=cmd.name,
+                                comments=comments)
         except Exception:
             _degrade(cmd, "input")
             return out
@@ -561,7 +585,8 @@ def _expand_heredoc(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
     return out
 
 
-def _expand_payload(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
+def _expand_payload(cmd: ParsedCommand, depth: int,
+                    comments: bool = True) -> List[ParsedCommand]:
     """Re-parse an interpreter's ``-c``/``--eval``/``-EncodedCommand`` payload.
 
     Returns ADDITIONAL segments; ``cmd`` itself is never modified beyond having
@@ -594,7 +619,8 @@ def _expand_payload(cmd: ParsedCommand, depth: int) -> List[ParsedCommand]:
         payload = decoded
 
     try:
-        inner = _parse_impl(payload, depth=depth + 1, parent_name=cmd.name)
+        inner = _parse_impl(payload, depth=depth + 1, parent_name=cmd.name,
+                            comments=comments)
     except Exception:
         _degrade(cmd, "input")
         return []
@@ -677,7 +703,7 @@ def _try_b64(value: str) -> Optional[str]:
     return None
 
 
-def _split_segments(text: str) -> List[tuple]:
+def _split_segments(text: str, comments: bool = True) -> List[tuple]:
     """Split on shell separators, respecting quotes so `;` inside a string stays.
 
     Returns ``(separator_before, segment, heredocs, reason, comment_at)``
@@ -696,8 +722,9 @@ def _split_segments(text: str) -> List[tuple]:
     or backslash is read, so a quote there never opens a quoted span and is
     never unbalanced. Its text is still split on ``;``, ``&&``, ``||``, ``|``,
     ``&`` and a carriage return, and each part after a separator is a segment
-    of its own, read as plain words: a command written after a separator in a
-    comment is read and classed. A ``#`` anywhere else is an ordinary character.
+    of its own (:func:`_tokenize` reads it): a command written after a
+    separator in a comment is read and classed. A ``#`` anywhere else is an
+    ordinary character, and with ``comments`` False every ``#`` is.
 
     Hand-rolled rather than regex: a regex cannot track quote state, and
     splitting inside a quoted argument would invent segments that the shell
@@ -797,7 +824,7 @@ def _split_segments(text: str) -> List[tuple]:
                 buf.append(ch)
                 i += 1
                 continue
-        if not quote and ch == "#" and word_start and not nest:
+        if comments and not quote and ch == "#" and word_start and not nest:
             if comment_at < 0:
                 comment_at = i - seg_start
             if chain is not None and chain[1] < 0:
@@ -1262,9 +1289,9 @@ def _tokenize(segment: str, comment_at: int = -1) -> tuple[List[str], bool]:
     """Tokenize one segment. Returns (tokens, degraded).
 
     Text from ``comment_at`` on is comment text, as the splitter found it
-    (:func:`_split_segments`): it is read as plain words split on whitespace,
-    with no quote or escape read in it. The text before it is read as the shell
-    reads it.
+    (:func:`_split_segments`), read by :func:`_comment_words`: as the shell
+    reads it when its quotes pair up, else as plain words. Comment text never
+    makes a segment degraded. The text before it is read as the shell reads it.
 
     ``_posix_split`` raises ``ValueError("No closing quotation")`` on unbalanced
     quotes — a shape an attacker can produce trivially, so it is caught rather
@@ -1281,11 +1308,25 @@ def _tokenize(segment: str, comment_at: int = -1) -> tuple[List[str], bool]:
         # losing the segment.
         pass
     try:
-        return _posix_split(head) + tail.split(), False
+        return _posix_split(head) + _comment_words(tail), False
     except ValueError:
         return segment.split(), True
     except Exception:
         return segment.split(), True
+
+
+def _comment_words(text: str) -> List[str]:
+    """The words of comment text. Read as the shell reads a line (ANSI-C
+    quoting expanded, quotes and escapes taken out) when that reading can be
+    taken, so `r''m` in a comment reads `rm`; else, when a quote does not pair
+    up or a backslash ends the text, split on whitespace with every quote and
+    backslash a plain character. Linear in ``text``. Never raises."""
+    if not text:
+        return []
+    try:
+        return _posix_split(_expand_ansi_c(text))
+    except Exception:
+        return text.split()
 
 
 def _parse_segment(raw: str, comment_at: int = -1) -> Optional[ParsedCommand]:
