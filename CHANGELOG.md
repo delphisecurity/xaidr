@@ -22,6 +22,12 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   item of its own, separates commands. An apostrophe inside an item does not
   block by itself. A list nested in a list under a shell key is read the same
   way.
+- The content rules also read the command line a list (or tuple) forms, its
+  items joined with single spaces, after the tool name, as they read the
+  argument text: for a list under `command`, `cmd`, `script`, `args`, `shell`
+  or `code` at any depth, and for a bare list or tuple given as the whole
+  arguments. The stricter result wins: `["ps", "aux", "|", "grep", "-i",
+  "secret"]` is blocked as `ps aux | grep -i secret` is.
 - Any `collections.abc.Mapping` is read as a dictionary, at the top level and
   nested: `MappingProxyType`, `UserDict`, `ChainMap`, `OrderedDict`,
   `defaultdict` and any other mapping.
