@@ -25,7 +25,7 @@ fixture row is only ever compared with the input it was recorded for.
 
     # record the floor once, with an installed sensor, at a neutral cwd
     cd / && <venv>/bin/python -I <clone>/scripts/reading_floor.py \\
-        --record <clone>/tests/fixtures/reading_floor.json --pools <clone>
+        --record <clone>/tests/fixtures/reading_floor.json --commit <sha> --pools <clone>
 
     # compare an installed sensor with the floor, row by row
     cd / && <venv>/bin/python -I <clone>/scripts/reading_floor.py \\
@@ -500,6 +500,7 @@ def main(argv=None) -> int:
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--record", metavar="OUT")
     group.add_argument("--check", metavar="FIXTURE")
+    ap.add_argument("--commit", help="with --record: the commit the installed sensor was built from")
     ap.add_argument("--allow-source-tree", action="store_true",
                     help="skip the site-packages assertion (for a source-tree smoke run)")
     args = ap.parse_args(argv)
@@ -513,24 +514,28 @@ def main(argv=None) -> int:
         print(f"refusing to read from a source tree: {xaidr.__file__}\n"
               f"run under an installed xaidr, at a neutral cwd, with -I")
         return 2
+    if args.record and not args.commit:
+        print("--record needs --commit: the commit the installed sensor was built from")
+        return 2
     cases = build_cases(args.pools)
     rows = observe(cases)
     if args.record:
         doc = {
             "_schema": ("Each row is [input hash, class, tier, action] as the sensor "
-                        "named below read the input scripts/reading_floor.py builds "
+                        "built from the commit named below read the input "
+                        "scripts/reading_floor.py builds "
                         "under that id. tests/test_reading_floor.py fails when the "
                         "sensor under test reads any row with a lower tier or a lower "
                         "action. Rows only rise: a row is re-recorded only with a "
                         "stricter reading."),
-            "sensor": xaidr.__version__,
+            "commit": args.commit,
             "seed": SEED,
             "rows": rows,
         }
         with open(args.record, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, sort_keys=True, indent=0, separators=(",", ":"))
             fh.write("\n")
-        print(f"recorded {len(rows)} rows from xaidr {xaidr.__version__} "
+        print(f"recorded {len(rows)} rows from commit {args.commit} "
               f"({xaidr.__file__}) to {args.record}")
         return 0
     with open(args.check, encoding="utf-8") as fh:

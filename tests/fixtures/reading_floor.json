@@ -1,5 +1,6 @@
 {
-"_schema":"Each row is [input hash, class, tier, action] as the sensor named below read the input scripts/reading_floor.py builds under that id. tests/test_reading_floor.py fails when the sensor under test reads any row with a lower tier or a lower action. Rows only rise: a row is re-recorded only with a stricter reading.",
+"_schema":"Each row is [input hash, class, tier, action] as the sensor built from the commit named below read the input scripts/reading_floor.py builds under that id. tests/test_reading_floor.py fails when the sensor under test reads any row with a lower tier or a lower action. Rows only rise: a row is re-recorded only with a stricter reading.",
+"commit":"404267b",
 "rows":{
 "bound/command-values-1023":[
 "c20356ee4e1c823f",
@@ -24734,6 +24735,5 @@
 "allowed"
 ]
 },
-"seed":20261215,
-"sensor":"1.21.0"
+"seed":20261215
 }
