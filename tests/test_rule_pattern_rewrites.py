@@ -117,7 +117,9 @@ def test_the_rewrite_matches_what_the_earlier_form_matched(rule_id):
             elif a and (a.start(), _found(old, a)) != (b.start("match") if "match" in new.groupindex
                                                        else b.start(), _found(new, b)):
                 text_moved.append(text)
-    assert matched >= 1_000, f"{rule_id}: only {matched} generated inputs match; the check is weak"
+    assert matched >= 1_000, (
+        f"{rule_id}: only {matched} generated inputs match, fewer than the "
+        f"1,000 this comparison needs to compare the two forms on matching text")
     assert not differ, (
         f"{rule_id}: {len(differ)} of 60,000 inputs match one form and not the other, "
         f"e.g. {differ[:3]!r}: the rewrite fires on different text")

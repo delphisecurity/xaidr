@@ -9,12 +9,19 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   plain space, tab or newline, and runs to the next newline. A `#` anywhere else
   (after any other whitespace character, inside `${...}`, `$(...)` or
   backticks, inside quotes) is ordinary text. The splitter and the tokenizer
-  take this one decision. Inside a comment a quote or apostrophe is literal
-  text. Comment text is also split on `;`, `&&`, `||`, `|` and `&`, and each
-  command after a separator is read and classed; a class from comment text
-  never lowers the call's tier. `ParsedCommand.commented` marks such a
-  segment. `rm -rf build/ # don't keep it` is allowed. A run of `&`-joined
-  commands is also read as one command line.
+  take this one decision. Comment text is also split on `;`, `&&`, `||`, `|`
+  and `&`, and each command after a separator is read and classed: as the
+  shell reads a line (quotes, backslash escapes and ANSI-C quoting) when its
+  quotes pair up, and with its quotes literal otherwise. A class from comment
+  text never lowers the call's tier. `ParsedCommand.commented` marks such a
+  segment. A run of `&`-joined commands is also read as one command line.
+- Every command line is also read whole with `#` as an ordinary character:
+  quotes and line continuation read as in a line with no comment
+  (`whole_text_reading`). The classifier, the structural findings and the
+  content rules read it too, and the strictest reading wins. When its quotes
+  do not pair up, this reading adds nothing; whether a line can be read is
+  decided by the comment-aware reading alone, so `rm -rf build/ # don't keep
+  it` is allowed.
 - An argument list under a shell key is read as its words, as one command line
   joined with single spaces (with its quotes read literally, and as the shell
   reads them when they pair up), and each item that holds whitespace as a line
@@ -45,8 +52,9 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   the same matched text; `SHELL_credential_file_redirect` records text that
   starts at the last `<` of an unbroken run of `<` before the path.
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
-  rows (comment placements, list shapes, argument container types, host
-  spellings, bounds) and `tests/fixtures/reading_floor.json` holds the verdict
+  rows (comment placements, command words spelled with quotes or escapes in
+  comment text, comments ending in a backslash, list shapes, argument
+  container types, host spellings, bounds) and `tests/fixtures/reading_floor.json` holds the verdict
   each one must not fall below. `tests/test_reading_floor.py` asserts, row by
   row, that no call reads milder than its floor.
 
