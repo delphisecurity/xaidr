@@ -499,6 +499,11 @@ PARSERS = {
     "command-pipeline": ("command", lambda: " | ".join(["whoami"] * (_command_caps()[1] * 4))),
     "command-tokens": ("command", lambda: "cat " + " ".join(
         f"f{i}.txt" for i in range(_command_caps()[2] * 4))),
+    # comments: a comment on every line, holding a quote and a separator, and a
+    # run of `#` and apostrophes, each at the input cap
+    "comment-heavy": ("command", lambda: "\n".join(
+        ["echo a # it's ; chmod u+s /bin/bash \"x"] * (_command_caps()[0] // 40))[:_command_caps()[0] - 10]),
+    "comment-run": ("command", lambda: ("x # '" * (_command_caps()[0] // 5))[:_command_caps()[0] - 10]),
     # parse_sql (tests/test_sql_classes.py)
     "sql-or-chain": ("sql", lambda: "DELETE FROM t WHERE " + ("a = 1 OR " * 20_000) + "1=1"),
     "sql-semicolons": ("sql", lambda: "SELECT 1; " + "; ".join(["SELECT 1"] * 5_000)),
