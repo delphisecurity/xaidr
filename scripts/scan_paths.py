@@ -635,9 +635,14 @@ def cases(path):
                "encoded": encoded_payload_with_directive, "url": url_decoded_danger}
         return [(name, make, fns[kind]) for name, (kind, make) in TEXT_DETECTORS.items()]
     if path == "parsers":
-        from xaidr.scanner.command_parse import parse_command
+        from xaidr.scanner.command_parse import parse_command, whole_text_reading
         from xaidr.scanner.sql_parse import parse_sql
-        fns = {"command": parse_command, "sql": parse_sql}
+
+        def command(t):
+            # Both readings of a command line, as the classifier takes them.
+            parse_command(t)
+            whole_text_reading(t)
+        fns = {"command": command, "sql": parse_sql}
         return [(name, make, fns[kind]) for name, (kind, make) in PARSERS.items()]
     if path == "a2a":
         from xaidr.scanner.a2a_structural import A2AStructuralValidator
