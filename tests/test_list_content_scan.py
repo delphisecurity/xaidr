@@ -88,6 +88,33 @@ def test_every_corpus_row_a_content_rule_blocks_as_a_line_blocks_as_a_list():
         f"blocked:\n  " + "\n  ".join(short[:20]))
 
 
+def _benign_tool_call_values():
+    path = Path(__file__).parent.parent / "benign_toolcalls" / "corpus.jsonl"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            for value in json.loads(line)["args"].values():
+                if isinstance(value, str) and value.strip():
+                    yield value
+
+
+def test_a_list_line_is_read_as_any_argument_text_is_read():
+    """Every string value of the benign tool-call pool, as a one-item list and
+    as its words, under a command-like key and bare, reads as the same text
+    under that key reads."""
+    sensor = _sensor()
+    differ = []
+    for value in _benign_tool_call_values():
+        as_text = sensor.scan_tool_call("run", {"args": value})
+        for args in ({"args": [value]}, [value], {"args": value.split()}):
+            got = sensor.scan_tool_call("run", args)
+            if got.action != as_text.action:
+                differ.append(f"{args!r}: {got.action} {list(got.rules)}, "
+                              f"as text {as_text.action} {list(as_text.rules)}")
+    assert not differ, (
+        f"{len(differ)} list shapes read differently from their text:\n  "
+        + "\n  ".join(differ[:20]))
+
+
 def test_an_ordinary_argument_vector_gains_no_finding():
     sensor = _sensor()
     for args in ({"args": ["git", "commit", "-m", "it's done"]},
