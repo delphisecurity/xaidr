@@ -34,6 +34,16 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - The comment reader's cost grows linearly with the input, up to the
   65,536-character input bound; `tests/test_comment_reader_growth.py` asserts
   it at five sizes.
+- Every rule pattern that reads tool-argument text (the L1 input rules, the
+  DLP patterns and the impact-class patterns) is timed on inputs built from its
+  own pieces at 4,096, 16,384 and 65,536 characters, and each 4x step takes at
+  most 10x the time (`tests/test_rule_pattern_growth.py`).
+  `LLM06_bulk_export`, `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
+  `LLM01_delimiter_injection`, `SHELL_credential_file_redirect` and `DLP_jwt`
+  are written to read a run once. On generated inputs each matches exactly the
+  inputs its earlier form matches (`tests/test_rule_pattern_rewrites.py`), with
+  the same matched text; `SHELL_credential_file_redirect` records text that
+  starts at the last `<` of an unbroken run of `<` before the path.
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, list shapes, argument container types, host
   spellings, bounds) and `tests/fixtures/reading_floor.json` holds the verdict

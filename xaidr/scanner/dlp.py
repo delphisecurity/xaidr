@@ -314,7 +314,11 @@ DLP_PATTERNS = [
     {
         "id": "DLP_jwt",
         "pattern": re.compile(
-            r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+            # Tried once per run of token characters, from the run's first
+            # `eyJ`: a later `eyJ` in the same run reaches the same end. The
+            # token is the `match` group.
+            r"(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*"
+            r"(?P<match>eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
         ),
         "category": "secret_jwt",
         "score": 0.85,
@@ -408,14 +412,15 @@ def scan_dlp(text: str) -> DLPResult:
             # FP guard (non-Luhn digit runs) in code, not the pattern.
             # A pattern with a `body` group is validated on that group alone.
             validator = _VALIDATORS.get(p.get("validate"))
-            span = match.group("body") if "body" in p["pattern"].groupindex else match.group()
+            found = match.group("match") if "match" in p["pattern"].groupindex else match.group()
+            span = match.group("body") if "body" in p["pattern"].groupindex else found
             if validator and not validator(span):
                 continue
             threats.append(ThreatDetail(
                 rule=p["id"],
                 category=p["category"],
                 score=p["score"],
-                matched=match.group()[:50],
+                matched=found[:50],
             ))
             if p["score"] > max_score:
                 max_score = p["score"]
