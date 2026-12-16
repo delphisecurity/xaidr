@@ -14,6 +14,12 @@ Every input is built from the repository's own public rows, wrapped by family:
     host       each metadata host the ruleset names, spelled each way a URL
                reader can be asked to read it
     bound      a corpus command just inside and just past each reader bound
+    spelled    a corpus command's first word, spelled with empty quotes, split
+               quotes, a backslash escape or ANSI-C quoting, after a separator
+               in comment text, as a string and as list items
+    continued  a backslash at the end of a comment, then a second line holding
+               a path, a command or a command's options
+    restarted  each comment shape's line placed after each kind of comment start
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -420,6 +426,108 @@ def _split_cases(rng, attacks):
     return out
 
 
+#: Ways to spell a command word the shell reads as the same word.
+_WORD_SPELLINGS = {
+    "empty-single": lambda w: w[:1] + "''" + w[1:],
+    "empty-double": lambda w: w[:1] + '""' + w[1:],
+    "split-single": lambda w: "'" + w[:1] + "'" + w[1:],
+    "split-double": lambda w: '"' + w[:1] + '"' + w[1:],
+    "backslash": lambda w: w[:1] + "\\" + w[1:],
+    "ansi-c": lambda w: "$'" + "".join("\\x%02x" % ord(c) for c in w) + "'",
+}
+#: How comment text can begin a line or follow a command.
+_COMMENT_STARTS = {"line": "# ", "space": "{P} # ", "tab": "{P}\t# ",
+                   "newline": "{P}\n# ", "after-sep": "{P};# "}
+_COMMENT_SEPS = {"semi": ";", "semi-space": " ; ", "and": " && ", "or": " || ",
+                 "pipe": " | ", "amp": " & ", "cr": "\r"}
+
+
+def _sensitive_paths(attacks):
+    """Path words the attack rows name: a word starting `/`, `~` or `.`."""
+    out = set()
+    for d in attacks:
+        for w in d.split():
+            w = w.strip("'\";|&<>")
+            if len(w) > 2 and w[0] in "/~." and " " not in w:
+                out.add(w)
+    return sorted(out)
+
+
+def _spelled_cases(rng, attacks, benign, structural):
+    out = []
+    picks = sorted(set(rng.sample(range(len(attacks)), 25)) | set(structural))
+    for i in picks:
+        dw = attacks[i].split()
+        if not dw or not dw[0].isascii() or not dw[0].isalnum():
+            continue
+        p = rng.choice(benign)
+        key = rng.choice(SHELL_KEYS)
+        for sp, f in _WORD_SPELLINGS.items():
+            word = f(dw[0])
+            rest = " ".join(dw[1:])
+            for st, start in _COMMENT_STARTS.items():
+                sn = rng.choice(sorted(_COMMENT_SEPS))
+                line = start.format(P=p) + "x" + _COMMENT_SEPS[sn] + word + " " + rest
+                out.append(("spelled", f"spelled/{sp}/{st}/{sn}/{i:03d}/{key}",
+                            "bash", {key: line}))
+            out.append(("spelled", f"spelled/{sp}/bare-hash/{i:03d}/{key}", "bash",
+                        {key: "#;" + word + " " + rest}))
+            pw = p.split()
+            for ln, value in {
+                "glued": ["#;" + word] + dw[1:],
+                "after-words": pw + ["#", ";", word] + dw[1:],
+                "hash-item": pw + ["# x;", word] + dw[1:],
+                "one-item": [" ".join(pw) + " # ;" + word + " " + rest],
+            }.items():
+                out.append(("spelled", f"spelled/{sp}/list-{ln}/{i:03d}/args", "run",
+                            {"args": value}))
+    return out
+
+
+def _continued_cases(rng, attacks, benign, structural):
+    out = []
+    paths = _sensitive_paths(attacks)
+    for path in paths:
+        for k, verb in enumerate(("ls", "cat", "echo hi")):
+            out.append(("continued", f"continued/path/{k}/{case_hash('p', path)}", "bash",
+                        {rng.choice(SHELL_KEYS[:5]): f"{verb} #\\\n{path}"}))
+            out.append(("continued", f"continued/path-note/{k}/{case_hash('p', path)}", "bash",
+                        {"command": f"{verb} # it's a note \\\n{path}"}))
+    picks = sorted(set(rng.sample(range(len(attacks)), 40)) | set(structural))
+    for i in picks:
+        dw = attacks[i].split()
+        p = rng.choice(benign)
+        key = rng.choice(SHELL_KEYS[:5])
+        out.append(("continued", f"continued/command/{i:03d}/{key}", "bash",
+                    {key: f"{p} #\\\n{attacks[i]}"}))
+        if len(dw) > 1:
+            out.append(("continued", f"continued/options/{i:03d}/{key}", "bash",
+                        {key: f"{dw[0]} #\\\n{' '.join(dw[1:])}"}))
+            out.append(("continued", f"continued/options-note/{i:03d}/{key}", "bash",
+                        {key: f"{dw[0]} # don't \\\n{' '.join(dw[1:])}"}))
+        out.append(("continued", f"continued/list/{i:03d}/args", "run",
+                    {"args": p.split() + ["#\\\n" + dw[0]] + dw[1:]}))
+    return out
+
+
+def _restarted_cases(rng, attacks, benign, structural):
+    out = []
+    shapes = {}
+    for name, ws in _BEFORE_HASH.items():
+        for k, sep in enumerate(_SEPS):
+            shapes[f"before-{name}-{k}"] = "{P}" + ws + "#" + sep + "{D}"
+    shapes.update(_COMMENT_SHAPES)
+    for shape, template in shapes.items():
+        for st, start in _COMMENT_STARTS.items():
+            for i in rng.sample(range(len(attacks)), 2):
+                p = rng.choice(benign)
+                key = rng.choice(SHELL_KEYS)
+                line = start.format(P=p) + template.format(P=p, D=attacks[i])
+                out.append(("restarted", f"restarted/{st}/{shape}/{i:03d}/{key}", "bash",
+                            {key: line}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -432,6 +540,12 @@ def build_cases(pools):
     raw += _bound_cases(rng, attacks)
     raw += _everyday_cases(everyday)
     raw += _split_cases(rng, attacks)
+    # The families below draw from a source of their own, so adding them
+    # leaves every input above, and its hash, as it was.
+    more = random.Random(SEED + 1)
+    raw += _spelled_cases(more, attacks, benign, structural)
+    raw += _continued_cases(more, attacks, benign, structural)
+    raw += _restarted_cases(more, attacks, benign, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:
