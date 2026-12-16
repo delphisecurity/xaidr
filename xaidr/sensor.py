@@ -3069,10 +3069,12 @@ class DelphiSensor:
             # list given as the whole arguments (read as `args`), reaches the text
             # above as its printed form, `['ps', 'aux', '|', ...]`. The content
             # rules also read the one command line its items form, joined with
-            # single spaces, through the same normalizer and windows. Additive and
-            # deduped by rule, so the stricter reading wins.
+            # single spaces, as they read the argument text: after the tool name,
+            # through the same normalizer and windows. Additive and deduped by
+            # rule, so the stricter reading wins.
             _seen_rules = {t.rule for t in danger}
             for _line in _list_command_lines(arguments or {}):
+                _line = f"{tool_name} {_line}"
                 for _view in dict.fromkeys(
                         (self._arg_normalizer().normalize(_line), _line)):
                     for _idx, _win, _end in _iter_scan_windows(
