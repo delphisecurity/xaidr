@@ -93,8 +93,7 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   a line not read. A string under `code` or `args` is scanned for commands:
   when its quotes do not pair up it is read with them taken literally, so a
   command after the quote keeps its class and the imbalance alone gives no
-  finding. `classify_call_reading()` records such a value in `notes`
-  (`shell.quotes_read_literally`).
+  finding and no note.
 - A SQL value with a comment longer than the 4,000-character strip window
   (`sql_parse.COMMENT_WINDOW`) is read whole and also returns the `unparsed`
   shape (`sql.unparsed_input`).
