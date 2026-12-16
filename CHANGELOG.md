@@ -53,11 +53,16 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   names a host ada-url does not. `xaidr.scanner.url_parse.READER` names the
   reader in use. The basic install still requires nothing.
 - A special-scheme URL the WHATWG algorithm refuses, a host the stdlib
-  reader's UTS #46 conversion refuses or that holds U+1E9E (on which UTS #46
-  tables disagree), and a URL longer than `MAX_URL_PARSE_CHARS` (64 KiB) are
-  read as `unparsed`, rule `net.unparsed_url` (execute/critical). A URL is read
-  whole up to that length. A bracketed IPvFuture literal (`[v1.ops:8]`) is read,
-  by both readers, as a host with no address and no class.
+  reader's UTS #46 conversion refuses, does not return as written (an A-label
+  such as `xn---rxq`) or that holds U+1E9E (on which UTS #46 tables disagree),
+  and a URL longer than `MAX_URL_PARSE_CHARS` (64 KiB) are read as `unparsed`,
+  rule `net.unparsed_url` (execute/critical). A URL is read whole up to that
+  length. Both readers check the port first, by its digits: a port that is not
+  digits or is over 65535 is `unparsed` with the reason `port` at any length,
+  and leading zeros are read (`:00080` is port 80). A bracketed IPvFuture
+  literal is read, by both readers, as the name inside it and classed as that
+  name is: `[v1.metadata.google.internal]` as `metadata.google.internal`,
+  `[v1.ops:8]` as `ops`.
 - URL addresses are classed by the IANA IPv4 and IPv6 special-purpose address
   registries, compared as numbers in canonical form. The new rule
   `net.metadata_address` matches 100.100.100.200 and fd00:ec2::254 in every
