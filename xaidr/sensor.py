@@ -41,6 +41,7 @@ from .authz.classifier import (
     classify_sql_findings as _sql_findings,
     classify_url_findings as _url_findings,
     extract_shell_commands as _extract_shell_commands,
+    list_command_lines as _list_command_lines,
     extract_sql as _extract_sql,
     extract_sql_all as _extract_sql_all,
     extract_url as _extract_url,
@@ -3064,6 +3065,23 @@ class DelphiSensor:
                                 and _t.rule not in _seen_rules):
                             _seen_rules.add(_t.rule)
                             danger.append(_t)
+            # LIST LINES. A list (or tuple) under a command-like key, and a bare
+            # list given as the whole arguments (read as `args`), reaches the text
+            # above as its printed form, `['ps', 'aux', '|', ...]`. The content
+            # rules also read the one command line its items form, joined with
+            # single spaces, through the same normalizer and windows. Additive and
+            # deduped by rule, so the stricter reading wins.
+            _seen_rules = {t.rule for t in danger}
+            for _line in _list_command_lines(arguments or {}):
+                for _view in dict.fromkeys(
+                        (self._arg_normalizer().normalize(_line), _line)):
+                    for _idx, _win, _end in _iter_scan_windows(
+                            _view, _arg_scan_start, report=_arg_backstop):
+                        for _t in _scan_l1(_win).threats:
+                            if (_t.category in _TOOL_ARG_KEEP_CATEGORIES
+                                    and _t.rule not in _seen_rules):
+                                _seen_rules.add(_t.rule)
+                                danger.append(_t)
             # STRUCTURAL RE-SCAN. Everything above regexed the argument STRING, so
             # it matches famous spellings rather than behaviour: `rm -rf /` and
             # `r''m -r''f /` — the same command, quote-split — read differently

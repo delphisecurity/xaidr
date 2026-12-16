@@ -1416,6 +1416,29 @@ def extract_shell_commands(arguments) -> list:
         return []
 
 
+def _list_line(key: str, value) -> list:
+    """``[(line, False)]``: the one command line a list (or tuple) value forms,
+    its words joined with single spaces. A string value gives nothing: the
+    content rules read it as it is."""
+    if isinstance(value, (list, tuple)) and value:
+        words = _list_words(value)
+        return [(" ".join(words), False)] if words else []
+    return []
+
+
+def list_command_lines(arguments) -> list:
+    """The command line each list (or tuple) under a ``SHELL_ARG_KEYS`` key
+    forms, at any depth, its items joined with single spaces. A list nested in
+    such a list is read the same way. Read by the content rules as well as the
+    argument text, so a list is never read more mildly than its line. Never
+    raises: a fault gives what was read before it."""
+    try:
+        return ([line for _path, line in _walk_commands(arguments, lines=_list_line)[0]]
+                if isinstance(arguments, dict) else [])
+    except Exception:
+        return []
+
+
 def _extract_command(arguments: dict) -> Optional[str]:
     """The first shell command line in tool arguments, or None. Kept for
     callers that read one; classification reads every one
