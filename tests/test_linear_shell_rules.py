@@ -1,18 +1,11 @@
-"""The two shell rules that backtracked quadratically read in linear time.
+"""Two shell rules read a run of whitespace or of dashes once.
 
-Ani, 10 Dec 2026, answer 26: Core keeps its 1,024-character classify limit
-"until the open sensor's two quadratic rule patterns are rewritten to linear
-time (open-sensor chat, before #53 merges). Then both engines raise to 65,536
-together, with growth tests in both."
+- ``exec.temp_path_binary`` reads a run of whitespace once.
+- ``combo.cron_fetch_exec_install`` reads a run of dashes once.
 
-- ``exec.temp_path_binary`` was ``(?:^|\\s|&&|;)\\s*(?:/tmp/|...)\\S+``: on a run
-  of whitespace every start retried ``\\s*`` to the end of the run.
-- ``combo.cron_fetch_exec_install`` was ``[\\d*/,-]+\\s+...`` five times: on a
-  run of dashes every start retried the field to the end of the run.
-
-The rewrites match exactly the same strings (a differential against the old
-patterns below), and a 16x longer input now takes about 16x the time, where it
-took 200x to 370x before (65,536 dashes: about 30 s of CPU at 79bf87c).
+Each pattern matches exactly the strings its earlier form (``OLD`` below)
+matches, by a differential over generated inputs, and 16 times the input takes
+under 48 times the time.
 """
 import json
 import random
@@ -26,7 +19,7 @@ from xaidr.authz.classifier import classify_command
 
 RULES = Path(__file__).resolve().parents[1] / "xaidr" / "rules" / "impact-classes.json"
 
-#: The patterns as they were at 79bf87c, the oracle for the rewrites.
+#: The earlier form of each pattern, the oracle for the rewrites.
 OLD = {
     "exec.temp_path_binary": r"(?:^|\s|&&|;)\s*(?:/tmp/|/var/tmp/|/dev/shm/)\S+",
     "combo.cron_fetch_exec_install":
@@ -113,7 +106,7 @@ def _cpu(text):
                                        ("ANSI-C spans", "$'a'"),
                                        ("backslashes before a span", "\\\\\\$'b'")])
 def test_the_shell_reading_grows_linearly(name, unit):
-    """16x the input may take at most 48x the CPU time, the figure Core uses.
+    """16x the input may take at most 48x the CPU time.
     Best of three, so one descheduled sample does not fail it."""
     def text(n):
         return ("echo " + unit * n)[:n - 2] + " x"

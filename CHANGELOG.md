@@ -49,9 +49,10 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   the scheme, ends the userinfo at the last `@`, percent-decodes the host,
   reads IPv4 in every WHATWG form, and converts a non-ASCII host, or one with an
   A-label, with UTS #46 (nontransitional, with the value-origin core's vendored
-  tables). A test sweeps every code point and asserts the stdlib reader never
-  names a host ada-url does not. `xaidr.scanner.url_parse.READER` names the
-  reader in use. The basic install still requires nothing.
+  tables). Two tests compare the readers, one over a host holding each single
+  code point and one over generated A-labels: in each, the stdlib reader names
+  the host ada-url names or reads the URL as `unparsed`.
+  `xaidr.scanner.url_parse.READER` names the reader in use. The basic install still requires nothing.
 - A special-scheme URL the WHATWG algorithm refuses, a host the stdlib
   reader's UTS #46 conversion refuses, does not return as written (an A-label
   such as `xn---rxq`) or that holds U+1E9E (on which UTS #46 tables disagree),
@@ -83,17 +84,15 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   machine: 65,536 characters, 1,024 segments, 4,096 tokens per segment, 4,096
   heredoc lines, 16 heredocs per segment and four levels of payload nesting. A
   400-line build script and a 600-path `git add` are read whole; a level past
-  the fourth is not read, interpreter source or not. The tokenizer and the
-  segment splitter run in time linear in the line; the tokenizer agrees with
-  `shlex.split` on a fixed-seed differential that runs in CI.
-- A `#` where a word starts begins a comment that runs to the end of its line.
-  A quote inside it is not an unbalanced quote, its words are still read, and
-  the next line is a command of its own, even when the comment ends in a
-  backslash. A `#` inside a word, inside quotes, in `${#var}` or in `$#` does
-  not begin a comment.
-- A list under a command-like key is an argument vector: it is read as its
-  words, so a quote inside an item is a character, and each item holding
-  whitespace is also read as a command line. A string under `command`, `cmd`,
+  the fourth is not read, interpreter source or not. Growth tests time the
+  shell reading on runs of whitespace, dashes, ANSI-C quoting and comments at
+  sizes up to 65,536 characters and assert the time grows in step with the
+  length; the tokenizer agrees with `shlex.split` on a fixed-seed differential
+  that runs in CI.
+- The next line after a comment is a command of its own, even when the
+  comment ends in a backslash. A `#` inside a word, in `${#var}` or in `$#`
+  does not begin a comment.
+- A string under `command`, `cmd`,
   `shell` or `script` is a command line, and a quote there that never closes is
   a line not read. A string under `code` or `args` is scanned for commands:
   when its quotes do not pair up it is read with them taken literally, so a
@@ -122,18 +121,20 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   up to 65,536 containers and 1,024 command lines; a call past either is not
   read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
   `arguments.commands_not_read_whole`.
-- Two shell rules read in linear time: `exec.temp_path_binary` on a run of
-  whitespace and `combo.cron_fetch_exec_install` on a run of dashes backtracked
-  quadratically (65,536 dashes took about 30 s of CPU; now about 0.15 s). The
-  rewritten patterns match exactly what the old ones matched.
-- A call's string values are read up to 65,536 (was 64), the bound the
-  command walk reads to. A call with more reads none of its values: `classify()`
+- `exec.temp_path_binary` and `combo.cron_fetch_exec_install` are written so a
+  run of whitespace or of dashes is read once: a growth test times the shell
+  reading on each run at 4,096 and 65,536 characters and asserts 16 times the
+  input takes under 48 times the time, and a differential over generated inputs
+  asserts each pattern matches exactly the strings its earlier form matched.
+- A call's string values are read up to 65,536, the bound the command walk
+  reads to. A call with more reads none of its values: `classify()`
   gives delete/critical and `classify_call_reading()` names only
   `arguments.values_not_read_whole`. Reading a call's values stops at the first
   value a reader could not read.
-- Arguments that are not an object are read as a value: a string, list or tuple
-  as the value of `args`. Any other value, a number or a boolean included, is
-  not read: `classify()` gives the strict class, `classify_call_reading()` names
+- Arguments that are a mapping are read as a dictionary (see above). Arguments
+  that are not a mapping are read as a value: a string, list or tuple as the
+  value of `args`. `None` is a call with no arguments. Any other value, a number
+  or a boolean included, is not read: `classify()` gives the strict class, `classify_call_reading()` names
   `arguments.not_read`, and `scan_tool_call` blocks it (in monitor mode, flags
   it).
 - A reader that raises reports the value as not read, with its strict class and

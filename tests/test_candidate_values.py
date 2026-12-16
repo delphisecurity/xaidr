@@ -1,9 +1,7 @@
 """A call's string values are read up to 65,536; past that the call is not read.
 
-Ani, 10 Dec 2026, answer 29 ("Yes, add to M0"): the open sensor's
-``_MAX_CANDIDATE_VALUES`` moves from 64 to 65,536, the bound the command walk
-already reads to, and the same number as Core's ``MAX_CANDIDATE_VALUES``. A test
-at the bound and one past it; reading stops at the first "could not read".
+``_MAX_CANDIDATE_VALUES`` is 65,536, the bound the command walk reads to. A
+test at the bound and one past it; reading stops at the first "could not read".
 
 - At the bound every value is read: a call of 65,536 harmless values is not
   failed closed, and a dangerous value in the last place is classed by its own
@@ -57,8 +55,8 @@ def sensor():
 
 def test_the_bound_is_65536():
     assert _MAX_CANDIDATE_VALUES == BOUND, (
-        f"the candidate walk reads {_MAX_CANDIDATE_VALUES} values a call; answer 29 "
-        f"set it to {BOUND}, the same as Core")
+        f"the candidate walk reads {_MAX_CANDIDATE_VALUES} values a call, not {BOUND}, "
+        "the bound the command walk reads to")
 
 
 def test_at_the_bound_every_value_is_read():
@@ -81,7 +79,7 @@ def test_past_the_bound_the_call_reads_none_of_its_values(sensor):
     assert _rules(over) == [VALUES_NOT_READ_WHOLE], _rules(over)
 
     # A dangerous value BEFORE the bound is not read either: the call is "could
-    # not read" as a whole, the same reading as Core's arguments_unread.
+    # not read" as a whole.
     first = {"items": [METADATA] + [f"note {i}" for i in range(BOUND)]}
     rules = _rules(first, tool="http_get")
     assert rules[-1] == VALUES_NOT_READ_WHOLE and not any(r.startswith("net.") for r in rules), (
@@ -132,9 +130,8 @@ def _cpu(fn, arg):
 
 
 def test_reading_grows_linearly_to_the_bound():
-    """16x the values may take at most 48x the CPU time (Core's figure for the
-    same change, 605d5dd). Best of three, so one descheduled sample does not
-    fail it."""
+    """16x the values may take at most 48x the CPU time. Best of three, so one
+    descheduled sample does not fail it."""
     small, large = _padded(BOUND // 16), _padded(BOUND)
     for name, fn in [("classify", lambda a: classify("run_sql", a)),
                      ("classify_call_reading", lambda a: classify_call_reading("run_sql", a))]:

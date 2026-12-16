@@ -2,8 +2,7 @@
 
 A string, list or tuple is read as the value of an ``args`` key. ``None`` is a
 call with no arguments and an object is read as it is. Anything else, a number
-and a boolean included (Ani, 10 Dec 2026, answer 28: "A number, boolean or null
-as arguments blocks in both engines"), is a call the readers could not read:
+and a boolean included, is a call the readers could not read:
 blocked, or flagged by a monitoring sensor, with the rule
 ``arguments.not_read``. No form of arguments makes the scan fail open.
 """
@@ -36,7 +35,7 @@ def test_a_command_carried_as_bare_arguments_is_read(sensor, arguments, want_cla
     r = sensor.scan_tool_call("run", arguments)
     assert r.action == "blocked" and want_rule in r.rules, (
         f"a blocking sensor answers {r.action} {r.rules} for arguments {arguments!r}: "
-        "the scan does not read them and the command runs")
+        "the command passed as the whole arguments is not read")
 
 
 @pytest.mark.parametrize("arguments", ["status", ["ls", "-la"], None, {}],

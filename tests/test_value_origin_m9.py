@@ -80,9 +80,9 @@ def _run_path(path):
         marker = "M9_GATE"
     elif path == "fail_closed":
         s, ev = _sensor(fail_closed=("bounds",))
-        # A bound the reader hit: a predicate it cannot settle. (It was 80
-        # values, past the old 64-value walk; that bound is 65,536 since
-        # answer 29, and a call that wide trips the repetition rules first.)
+        # A bound the reader hit: a predicate it cannot settle. (The value
+        # walk reads 65,536 values, and a call that wide trips the repetition
+        # rules first.)
         r = s.scan_tool_call("run_command", {"query": "DELETE FROM t WHERE f()"})
         marker = "fail_closed"
     elif path == "scan_error":

@@ -62,8 +62,8 @@ with the WHATWG URL algorithm, the one browsers, Node.js and undici use:
 
 A URL the algorithm refuses (a port over 65535, an IPv4 part out of range, a
 bracketed host that is not IPv6, a forbidden code point) gets the strict shape
-``unparsed``, and so does a host the stdlib reader cannot map whole: a non-ASCII
-host or an A-label needs UTS #46, which only the extra provides. ``unparsed`` is
+``unparsed``, and so does a host the stdlib reader's UTS #46 conversion refuses
+or does not return as written. ``unparsed`` is
 read by the ``net.unparsed_url`` rule. A URL is read whole up to
 ``MAX_URL_PARSE_CHARS``; a longer one is ``unparsed`` too.
 
