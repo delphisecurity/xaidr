@@ -19,9 +19,14 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   quotes and line continuation read as in a line with no comment
   (`whole_text_reading`). The classifier, the structural findings and the
   content rules read it too, and the strictest reading wins. When its quotes
-  do not pair up, this reading adds nothing; whether a line can be read is
-  decided by the comment-aware reading alone, so `rm -rf build/ # don't keep
-  it` is allowed.
+  do not pair up, this reading is taken word by word, and its class is capped
+  as any degraded reading's is. Whether a line can be read is decided by the
+  comment-aware reading alone, so `rm -rf build/ # don't keep it` is allowed
+  with no finding.
+- A `$'...'` word is read both decoded and as written, with its quotes taken
+  out and its escapes kept, in every reading of a command line: with no
+  comment, in comment text and in list items (`command_readings`). The
+  stricter reading wins, for the class and for the findings.
 - An argument list under a shell key is read as its words, as one command line
   joined with single spaces (with its quotes read literally, and as the shell
   reads them when they pair up), and each item that holds whitespace as a line
@@ -53,10 +58,11 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   starts at the last `<` of an unbroken run of `<` before the path.
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, command words spelled with quotes or escapes in
-  comment text, comments ending in a backslash, list shapes, argument
-  container types, host spellings, bounds) and `tests/fixtures/reading_floor.json` holds the verdict
-  each one must not fall below. `tests/test_reading_floor.py` asserts, row by
-  row, that no call reads milder than its floor.
+  comment text and with no comment, comments ending in a backslash, list
+  shapes, argument container types, host spellings, bounds) and
+  `tests/fixtures/reading_floor.json` holds the verdict each one must not fall
+  below. `tests/test_reading_floor.py` asserts, row by row, that no call reads
+  milder than its floor.
 
 ## 1.22.0
 
