@@ -20,6 +20,9 @@ Every input is built from the repository's own public rows, wrapped by family:
     continued  a backslash at the end of a comment, then a second line holding
                a path, a command or a command's options
     restarted  each comment shape's line placed after each kind of comment start
+    plain-spelled  a corpus command's first word spelled with ANSI-C quoting,
+               empty quotes, split quotes or a backslash escape, with no
+               comment, under each command-like key and as list items
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -528,6 +531,27 @@ def _restarted_cases(rng, attacks, benign, structural):
     return out
 
 
+def _plain_spelled_cases(rng, attacks, structural):
+    out = []
+    picks = sorted(set(rng.sample(range(len(attacks)), 25)) | set(structural))
+    for i in picks:
+        dw = attacks[i].split()
+        if not dw or not dw[0].isascii() or not dw[0].isalnum():
+            continue
+        for sp in ("ansi-c", "empty-single", "empty-double", "split-single",
+                   "split-double", "backslash"):
+            word = _WORD_SPELLINGS[sp](dw[0])
+            line = " ".join([word] + dw[1:])
+            for key in SHELL_KEYS:
+                out.append(("plain-spelled", f"plain-spelled/{sp}/{key}/{i:03d}", "bash",
+                            {key: line}))
+            out.append(("plain-spelled", f"plain-spelled/{sp}/list-words/{i:03d}", "run",
+                        {"args": [word] + dw[1:]}))
+            out.append(("plain-spelled", f"plain-spelled/{sp}/list-item/{i:03d}", "run",
+                        {"args": [line]}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -546,6 +570,7 @@ def build_cases(pools):
     raw += _spelled_cases(more, attacks, benign, structural)
     raw += _continued_cases(more, attacks, benign, structural)
     raw += _restarted_cases(more, attacks, benign, structural)
+    raw += _plain_spelled_cases(random.Random(SEED + 2), attacks, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:

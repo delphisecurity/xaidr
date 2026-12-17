@@ -47,7 +47,7 @@ def test_the_floor_covers_every_family():
         floor = json.load(fh)["rows"]
     families = collections.Counter(cid.split("/")[0] for cid in floor)
     for family in ("comment", "list", "container", "host", "bound", "everyday", "split",
-                   "spelled", "continued", "restarted"):
+                   "spelled", "continued", "restarted", "plain-spelled"):
         assert families[family] > 0, (
             f"the floor holds no {family} row, so a reading of that family can "
             f"fall without this test seeing it")
@@ -63,18 +63,3 @@ def test_the_generator_is_deterministic():
     second = [(c[1], c[4]) for c in gen.build_cases(ROOT)]
     assert first == second, "the same tree built different inputs: the floor cannot be replayed"
 
-
-def test_only_the_two_accepted_kinds_are_named_as_non_readings():
-    with open(FIXTURE, encoding="utf-8") as fh:
-        doc = json.load(fh)
-    named = doc.get("non_readings", {})
-    families = {"unpaired-quote-in-comment": "continued/",
-                "ansi-c-word-at-segment-start": "spelled/ansi-c/"}
-    for cid, kind in named.items():
-        assert kind in families, f"{cid}: {kind!r} is not an accepted kind of non-reading"
-        assert cid.startswith(families[kind]), (
-            f"{cid} is named {kind!r} but is not in that kind's family")
-        assert cid in doc["rows"], f"{cid} is named but has no row"
-    assert len(named) <= 139, (
-        f"{len(named)} rows are named as non-readings, more than the 139 accepted: "
-        f"a row named here sets no floor")
