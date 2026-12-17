@@ -3104,11 +3104,18 @@ class DelphiSensor:
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
             for shell_command in _extract_shell_commands(arguments or {}):
-                # Two reconstructions: the line as the shell reads it, and the
-                # whole text with `#` an ordinary character (empty when that
-                # reading adds nothing or its quotes do not pair up).
-                for rebuilt in (_reconstruct_command(shell_command),
-                                _reconstruct_command(shell_command, comments=False)):
+                # Every reading's reconstruction: as the shell reads the line,
+                # the whole text with `#` an ordinary character, and each with
+                # a `$'...'` word undecoded (empty when a reading adds nothing).
+                rebuilts = [_reconstruct_command(shell_command)]
+                if "#" in shell_command:
+                    rebuilts.append(_reconstruct_command(shell_command, comments=False))
+                if "$'" in shell_command:
+                    rebuilts.append(_reconstruct_command(shell_command, ansi_c=False))
+                    if "#" in shell_command:
+                        rebuilts.append(_reconstruct_command(
+                            shell_command, comments=False, ansi_c=False))
+                for rebuilt in dict.fromkeys(rebuilts):
                     if rebuilt and rebuilt != shell_command:
                         rebuilt = self._arg_normalizer().normalize(rebuilt)
                         danger.extend(

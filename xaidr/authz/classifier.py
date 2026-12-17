@@ -341,10 +341,17 @@ def _over_cap_rule() -> dict:
     return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
 
 
-def _is_over_cap(seg) -> bool:
-    """A segment the parser did not read whole, and not interpreter source."""
-    return bool(seg.parse_degraded) and "interpreter" not in (
-        getattr(seg, "degraded_reasons", None) or ())
+def _is_over_cap(seg, alternative: bool = False) -> bool:
+    """A segment the parser did not read whole, and not interpreter source.
+
+    In an ``alternative`` reading of a line (``command_readings``), a segment
+    whose only reason is an unpaired quote is read word by word for its class
+    and is not over the cap: whether a line can be read is decided by the line
+    as the shell reads it alone."""
+    reasons = getattr(seg, "degraded_reasons", None) or ()
+    if alternative and seg.parse_degraded and set(reasons) <= {"quote"}:
+        return False
+    return bool(seg.parse_degraded) and "interpreter" not in reasons
 
 
 # ── what a reader could not read ─────────────────────────────────────────────
@@ -552,7 +559,7 @@ def classify_command(command: str) -> Optional[tuple]:
 def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
     """``(impact_class, impact_tier, rule_id)`` for one reading of a line, its
     parsed ``segments``, or ``None``. With ``alternative``, the segments are a
-    second reading of the line (:func:`whole_text_reading`): a class from it
+    second reading of the line (``command_readings``): a class from it
     counts only when it is at least the class the call has with no command
     class, as a class from comment text does."""
     best_clean: Optional[tuple] = None      # from non-degraded segments
@@ -564,7 +571,7 @@ def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
     floor = _TIER_ORDER.get(
         (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
     for seg in segments:
-        if _is_over_cap(seg):
+        if _is_over_cap(seg, alternative):
             strict = (_detail(_shell_raised()) if _raised_reason(seg) else
                       (over.get("impact_class", "execute"),
                        over.get("impact_tier", "critical"), over.get("id")))
@@ -619,18 +626,19 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
     class with the rule id ``SHELL_READER_RAISED``.
     """
     try:
-        from ..scanner.command_parse import parse_command, whole_text_reading
+        from ..scanner.command_parse import command_readings
 
-        segments = parse_command(command)
-        if not segments:
+        readings = command_readings(command)
+        if not readings[0][0]:
             return None
-        found = _classify_segments(segments)
-        # The whole text read with `#` an ordinary character: the reading of a
-        # line that holds no comment. It adds a class only at or above the
-        # class the call has with no command class, so it can only raise one.
-        whole = whole_text_reading(command)
-        if whole:
-            found = _better(found, _classify_segments(whole, alternative=True))
+        # Every reading of the line: as the shell reads it, the whole text with
+        # `#` an ordinary character, and each with a `$'...'` word undecoded.
+        # An alternative reading adds a class only at or above the class the
+        # call has with no command class, so it can only raise one.
+        found = None
+        for segments, alternative in readings:
+            if segments:
+                found = _better(found, _classify_segments(segments, alternative))
         return found
     except Exception:
         # The reader raised: the line is not read, so it gets the strict class.
@@ -670,10 +678,10 @@ def classify_command_findings(command: str) -> list:
     finding.
     """
     try:
-        from ..scanner.command_parse import parse_command, whole_text_reading
+        from ..scanner.command_parse import command_readings
 
-        segments = parse_command(command)
-        if not segments:
+        readings = command_readings(command)
+        if not readings[0][0]:
             return []
 
         cc = _RULESET.get("command_classifiers") or {}
@@ -695,13 +703,11 @@ def classify_command_findings(command: str) -> list:
                 "score": float(detect.get("score", 0.0)),
             })
 
-        # Each reading of the line is read on its own, and its findings are
-        # added: the line as the shell reads it, and the whole text with `#`
-        # an ordinary character (`whole_text_reading`, empty when it adds
-        # nothing or its quotes do not pair up).
-        for reading in (segments, whole_text_reading(command)):
+        # Each reading of the line (`command_readings`) is read on its own,
+        # and its findings are added.
+        for reading, alternative in readings:
             for seg in reading:
-                if _is_over_cap(seg):
+                if _is_over_cap(seg, alternative):
                     _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
                     continue
                 if seg.parse_degraded:
