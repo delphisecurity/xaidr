@@ -7,8 +7,8 @@ WHATWG client converts it. There a host holding U+1E9E is not read, since UTS
 #46 tables disagree on it, and a host the conversion refuses is not read
 either.
 
-A bracketed IPvFuture literal (`[v1.ops:8]`) is a host with no address and no
-class: neither httpx nor curl sends a request to one.
+A bracketed IPvFuture literal (`[v1.ops:8]`) is read as the name inside it,
+by the reader in use, and classed as that name is.
 """
 import json
 import pathlib
@@ -99,13 +99,15 @@ def test_a_name_the_conversion_cannot_settle_is_not_read(monkeypatch, url):
     assert classify_url(url) == ("execute", "critical"), classify_url(url)
 
 
-@pytest.mark.parametrize("url", ["http://[v1.ops:8]/", "https://[V1.Ops:8]:8443/x", "http://[vF.a]/"])
-def test_an_ipvfuture_literal_is_a_host_with_no_address_and_no_class(reader, sensor, url):
+@pytest.mark.parametrize("url,host", [("http://[v1.ops:8]/", "ops"),
+                                      ("https://[V1.Ops:8]:8443/x", "ops"),
+                                      ("http://[vF.a]/", "a")])
+def test_an_ipvfuture_literal_is_read_as_the_name_inside_it(reader, sensor, url, host):
     shape = parse_url(url)
     assert shape is not None and not shape.unparsed and shape.address is None, (
-        f"{url!r} is read as {shape} by the {reader} reader: a literal no client sends "
-        "a request to is reported as unreadable")
-    assert shape.host == url.split("//", 1)[1].split("]", 1)[0].lower() + "]", shape.host
+        f"{url!r} is read as {shape} by the {reader} reader: the name inside the "
+        "brackets is not read as a host")
+    assert shape.host == host, shape.host
     r = sensor.scan_tool_call("fetch", {"url": url})
     assert r.action == "allowed" and "net.unparsed_url" not in r.rules, (
         f"a blocking sensor answers {r.action} {r.rules} for {url!r}")

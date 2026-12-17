@@ -1,7 +1,7 @@
 """A tool call a reader could not read is reported as not read.
 
 Two conditions: the call is nested deeper than ``MAX_ARGUMENT_DEPTH`` (the
-arguments object is depth 1, as the Core counts it), or a reader raised while
+arguments object is depth 1), or a reader raised while
 reading it. Under either, every reader (shell, SQL, URL, and the whole call)
 answers with its strict class and a named reason, never with no class, and a
 blocking sensor blocks while a monitoring sensor records the finding.

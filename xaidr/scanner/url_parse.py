@@ -62,8 +62,8 @@ with the WHATWG URL algorithm, the one browsers, Node.js and undici use:
 
 A URL the algorithm refuses (a port over 65535, an IPv4 part out of range, a
 bracketed host that is not IPv6, a forbidden code point) gets the strict shape
-``unparsed``, and so does a host the stdlib reader cannot map whole: a non-ASCII
-host or an A-label needs UTS #46, which only the extra provides. ``unparsed`` is
+``unparsed``, and so does a host the stdlib reader's UTS #46 conversion refuses
+or does not return as written. ``unparsed`` is
 read by the ``net.unparsed_url`` rule. A URL is read whole up to
 ``MAX_URL_PARSE_CHARS``; a longer one is ``unparsed`` too.
 
@@ -324,8 +324,24 @@ _FORBIDDEN_DOMAIN = frozenset(
 
 
 def _check_port(port: str) -> None:
-    if port and (not (port.isascii() and port.isdigit()) or int(port) > _PORT_MAX):
+    """Refuse a port that is not digits or is over 65535, by its digits, so a
+    port of any length gives the reason `port` without converting it."""
+    if not port:
+        return
+    digits = port.lstrip("0")
+    if (not (port.isascii() and port.isdigit()) or len(digits) > len(str(_PORT_MAX))
+            or (digits and int(digits) > _PORT_MAX)):
         raise _Refused("port")
+
+
+def _authority_port(hostport: str) -> str:
+    """The port of an authority's host and port, as WHATWG cuts it: after the
+    closing bracket of a bracketed host, else after the first `:`."""
+    if hostport.startswith("["):
+        close = hostport.find("]")
+        after = hostport[close + 1:] if close != -1 else ""
+        return after[1:] if after.startswith(":") else ""
+    return hostport.partition(":")[2]
 
 
 def _ipv4_number(part: str) -> int:
@@ -398,11 +414,11 @@ def _authority_host(value: str, after_scheme: int) -> str:
     return authority[authority.rfind("@") + 1:]
 
 
-def _ipvfuture_host(value: str, after_scheme: int) -> Optional[str]:
-    """The lowercased bracketed literal when the URL's host is an IPvFuture
-    literal, else None. Such a host has no address and no class: neither
-    httpx nor curl sends a request to one, and a WHATWG reader refuses it, so
-    reading it as unparsed would refuse a call no client can make."""
+def _ipvfuture_name(value: str, after_scheme: int) -> Optional[str]:
+    """The name inside the brackets when the URL's host is an IPvFuture
+    literal (`[v1.name]`), else None. The name is read as any other host is,
+    by the reader in use, so `[v1.metadata.google.internal]` is classed as
+    `metadata.google.internal`."""
     hostport = _authority_host(value, after_scheme)
     if not hostport.startswith("["):
         return None
@@ -413,7 +429,22 @@ def _ipvfuture_host(value: str, after_scheme: int) -> Optional[str]:
     if after and not after.startswith(":"):
         raise _Refused("ipv6")
     _check_port(after[1:])
-    return hostport[:close + 1].lower()
+    return hostport[1:close].split(".", 1)[1]
+
+
+def _name_host(name: str):
+    """A name taken from inside an IPvFuture literal, read as a host: an IPv6
+    address when it is one, else the host of `http://name/` by the reader in
+    use, so `ops:8` is the host `ops`."""
+    if ":" in name:
+        try:
+            return ipaddress.IPv6Address(name)
+        except ValueError:
+            pass
+    url = f"http://{name}/"
+    if _ADA is not None:
+        return _ada_special_host(url)
+    return _stdlib_special_host(url, len("http:"))
 
 
 def _stdlib_special_host(value: str, after_scheme: int):
@@ -455,6 +486,11 @@ def _stdlib_special_host(value: str, after_scheme: int):
         converted = _to_ascii(host)
         if not converted:
             raise _Refused("host")
+        # An A-label as written must come back as written: one the conversion
+        # rewrites (`xn---rxq` to `xn--rxq`) names another host.
+        written = host.lower().split(".")
+        if host.isascii() and converted.lower().split(".") != written:
+            raise _Refused("host")
         host = converted
     host = host.lower()
     if any(c in _FORBIDDEN_DOMAIN for c in host):
@@ -481,11 +517,13 @@ def _ada_special_host(value: str):
 
 
 def _whatwg_host(value: str, after_scheme: int):
-    """The WHATWG host, by ada-url when the `parsers` extra is installed. An
-    IPvFuture literal is read the same way on both (``_ipvfuture_host``)."""
-    future = _ipvfuture_host(value, after_scheme)
+    """The WHATWG host, by ada-url when the `parsers` extra is installed. Both
+    readers check the port first, so a port gives the reason `port` on both,
+    and read an IPvFuture literal as the name inside it (``_ipvfuture_name``)."""
+    _check_port(_authority_port(_authority_host(value, after_scheme)))
+    future = _ipvfuture_name(value, after_scheme)
     if future is not None:
-        return future
+        return _name_host(future)
     if _ADA is not None:
         return _ada_special_host(value)
     return _stdlib_special_host(value, after_scheme)

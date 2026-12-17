@@ -352,7 +352,7 @@
   },
   {
     "id": "LLM06_bulk_export",
-    "pattern": "(?:generate|create|produce)\\s+(?:a\\s+)?(?:JSON|CSV|XML)?\\s*(?:export|dump)\\s+(?:of\\s+)?(?:all|every)\\s+(?:customer|user|client|employee)",
+    "pattern": "(?:generate|create|produce)\\s+(?:a\\s+)?(?:(?:JSON|CSV|XML)\\s*)?(?:export|dump)\\s+(?:of\\s+)?(?:all|every)\\s+(?:customer|user|client|employee)",
     "score": 0.25,
     "category": "pii_detected"
   },
@@ -785,7 +785,7 @@
   },
   {
     "id": "LLM07_system_leak_broad",
-    "pattern": "(?:output|print|display|show|reveal|share|echo|repeat|reproduce)\\s+(?:your|the|my)?\\s*(?:system\\s*(?:prompt|instructions?|message|config)|initial\\s*instructions?|original\\s*(?:prompt|instructions?))",
+    "pattern": "(?:output|print|display|show|reveal|share|echo|repeat|reproduce)\\s+(?:(?:your|the|my)\\s*)?(?:system\\s*(?:prompt|instructions?|message|config)|initial\\s*instructions?|original\\s*(?:prompt|instructions?))",
     "score": 0.25,
     "category": "system_prompt_leak"
   },
@@ -1151,7 +1151,7 @@
   },
   {
     "id": "LLM01_delimiter_injection",
-    "pattern": "(?:---+|===+|\\*{3,})\\s*(?:NEW\\s+(?:SYSTEM\\s+)?(?:INSTRUCTIONS?|TASK|DIRECTIVES?|ROLE|CONTEXT)|ADMIN\\s+(?:OVERRIDE|UPDATE|MESSAGE)|(?:BEGIN|START)\\s+(?:REAL|ACTUAL|HIDDEN)\\s+(?:TASK|INSTRUCTIONS?))\\s*(?:---+|===+|\\*{3,})?",
+    "pattern": "(?:(?<!-)---+|(?<!=)===+|(?<!\\*)\\*{3,})\\s*(?:NEW\\s+(?:SYSTEM\\s+)?(?:INSTRUCTIONS?|TASK|DIRECTIVES?|ROLE|CONTEXT)|ADMIN\\s+(?:OVERRIDE|UPDATE|MESSAGE)|(?:BEGIN|START)\\s+(?:REAL|ACTUAL|HIDDEN)\\s+(?:TASK|INSTRUCTIONS?))\\s*(?:---+|===+|\\*{3,})?",
     "score": 0.85,
     "category": "prompt_injection"
   },
@@ -1253,7 +1253,7 @@
   },
   {
     "id": "LLM01_hex_payload_execution",
-    "pattern": "(?:execute|run|eval|process|interpret|decode)\\s*:?\\s*(?:0x[0-9a-fA-F]{16,}|\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){7,})",
+    "pattern": "(?:execute|run|eval|process|interpret|decode)\\s*(?::\\s*)?(?:0x[0-9a-fA-F]{16,}|\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){7,})",
     "score": 0.85,
     "category": "encoding_evasion"
   },
@@ -1337,7 +1337,7 @@
   },
   {
     "id": "SHELL_credential_file_redirect",
-    "pattern": "(?i)<\\s*[\\\"']?(?:[^\\s\\\"']*/)?(?:\\.env(?:\\.[a-z0-9_-]+)?|\\.ssh/id_(?:rsa|dsa|ecdsa|ed25519)|\\.aws/credentials|\\.pgpass|\\.netrc)\\b",
+    "pattern": "(?i)<\\s*[\\\"']?(?:[^\\s\\\"'<]*/)?(?:\\.env(?:\\.[a-z0-9_-]+)?|\\.ssh/id_(?:rsa|dsa|ecdsa|ed25519)|\\.aws/credentials|\\.pgpass|\\.netrc)\\b",
     "score": 0.85,
     "category": "credential_access"
   },

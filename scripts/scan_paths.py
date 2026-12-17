@@ -73,7 +73,7 @@ RUNNER_WORST = {
     "l1_rule":        0.5482,  # pytest (py3.10, base), LLM06_outbound_exfil_suspicious_dest:verb-flood
     "normalizer":     0.1449,  # pytest (py3.10, full), normalize-dot-run
     "text_detectors": 0.3278,  # pytest (py3.10, full), url-slash-run
-    "parsers":        0.0951,  # pytest (py3.10, base), command-tokens (run 48481087012)
+    "parsers":        0.1466,  # pytest (py3.12.2, full), comment-heavy, every reading (run 49982453160)
     "a2a":            0.0019,  # pytest (py3.10, full), id-encoded-traversal
     "result_read":    5.2559,  # pytest (py3.10, full), results-bare-hosts
 }
@@ -499,6 +499,11 @@ PARSERS = {
     "command-pipeline": ("command", lambda: " | ".join(["whoami"] * (_command_caps()[1] * 4))),
     "command-tokens": ("command", lambda: "cat " + " ".join(
         f"f{i}.txt" for i in range(_command_caps()[2] * 4))),
+    # comments: a comment on every line, holding a quote and a separator, and a
+    # run of `#` and apostrophes, each at the input cap
+    "comment-heavy": ("command", lambda: "\n".join(
+        ["echo a # it's ; chmod u+s /bin/bash \"x"] * (_command_caps()[0] // 40))[:_command_caps()[0] - 10]),
+    "comment-run": ("command", lambda: ("x # '" * (_command_caps()[0] // 5))[:_command_caps()[0] - 10]),
     # parse_sql (tests/test_sql_classes.py)
     "sql-or-chain": ("sql", lambda: "DELETE FROM t WHERE " + ("a = 1 OR " * 20_000) + "1=1"),
     "sql-semicolons": ("sql", lambda: "SELECT 1; " + "; ".join(["SELECT 1"] * 5_000)),
@@ -630,9 +635,13 @@ def cases(path):
                "encoded": encoded_payload_with_directive, "url": url_decoded_danger}
         return [(name, make, fns[kind]) for name, (kind, make) in TEXT_DETECTORS.items()]
     if path == "parsers":
-        from xaidr.scanner.command_parse import parse_command
+        from xaidr.scanner.command_parse import command_readings
         from xaidr.scanner.sql_parse import parse_sql
-        fns = {"command": parse_command, "sql": parse_sql}
+
+        def command(t):
+            # Every reading of a command line, as the classifier takes them.
+            command_readings(t)
+        fns = {"command": command, "sql": parse_sql}
         return [(name, make, fns[kind]) for name, (kind, make) in PARSERS.items()]
     if path == "a2a":
         from xaidr.scanner.a2a_structural import A2AStructuralValidator

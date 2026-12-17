@@ -41,6 +41,7 @@ from .authz.classifier import (
     classify_sql_findings as _sql_findings,
     classify_url_findings as _url_findings,
     extract_shell_commands as _extract_shell_commands,
+    list_command_lines as _list_command_lines,
     extract_sql as _extract_sql,
     extract_sql_all as _extract_sql_all,
     extract_url as _extract_url,
@@ -3064,6 +3065,25 @@ class DelphiSensor:
                                 and _t.rule not in _seen_rules):
                             _seen_rules.add(_t.rule)
                             danger.append(_t)
+            # LIST LINES. A list (or tuple) under a command-like key, and a bare
+            # list given as the whole arguments (read as `args`), reaches the text
+            # above as its printed form, `['ps', 'aux', '|', ...]`. The content
+            # rules also read the one command line its items form, joined with
+            # single spaces, as they read the argument text: after the tool name,
+            # through the same normalizer and windows. Additive and deduped by
+            # rule, so the stricter reading wins.
+            _seen_rules = {t.rule for t in danger}
+            for _line in _list_command_lines(arguments or {}):
+                _line = f"{tool_name} {_line}"
+                for _view in dict.fromkeys(
+                        (self._arg_normalizer().normalize(_line), _line)):
+                    for _idx, _win, _end in _iter_scan_windows(
+                            _view, _arg_scan_start, report=_arg_backstop):
+                        for _t in _scan_l1(_win).threats:
+                            if (_t.category in _TOOL_ARG_KEEP_CATEGORIES
+                                    and _t.rule not in _seen_rules):
+                                _seen_rules.add(_t.rule)
+                                danger.append(_t)
             # STRUCTURAL RE-SCAN. Everything above regexed the argument STRING, so
             # it matches famous spellings rather than behaviour: `rm -rf /` and
             # `r''m -r''f /` — the same command, quote-split — read differently
@@ -3084,14 +3104,25 @@ class DelphiSensor:
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
             for shell_command in _extract_shell_commands(arguments or {}):
-                rebuilt = _reconstruct_command(shell_command)
-                if rebuilt and rebuilt != shell_command:
-                    rebuilt = self._arg_normalizer().normalize(rebuilt)
-                    danger.extend(
-                        t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
-                        if t.category in _TOOL_ARG_KEEP_CATEGORIES
-                        and t.rule not in {x.rule for x in danger}
-                    )
+                # Every reading's reconstruction: as the shell reads the line,
+                # the whole text with `#` an ordinary character, and each with
+                # a `$'...'` word undecoded (empty when a reading adds nothing).
+                rebuilts = [_reconstruct_command(shell_command)]
+                if "#" in shell_command:
+                    rebuilts.append(_reconstruct_command(shell_command, comments=False))
+                if "$'" in shell_command:
+                    rebuilts.append(_reconstruct_command(shell_command, ansi_c=False))
+                    if "#" in shell_command:
+                        rebuilts.append(_reconstruct_command(
+                            shell_command, comments=False, ansi_c=False))
+                for rebuilt in dict.fromkeys(rebuilts):
+                    if rebuilt and rebuilt != shell_command:
+                        rebuilt = self._arg_normalizer().normalize(rebuilt)
+                        danger.extend(
+                            t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
+                            if t.category in _TOOL_ARG_KEEP_CATEGORIES
+                            and t.rule not in {x.rule for x in danger}
+                        )
                 # STRUCTURAL findings from the impact-class ruleset. Everything
                 # above — raw string and reconstruction alike — is still a REGEX
                 # over text, so it recognises spellings. These findings come from
