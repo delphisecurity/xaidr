@@ -73,7 +73,7 @@ RUNNER_WORST = {
     "l1_rule":        0.5482,  # pytest (py3.10, base), LLM06_outbound_exfil_suspicious_dest:verb-flood
     "normalizer":     0.1449,  # pytest (py3.10, full), normalize-dot-run
     "text_detectors": 0.3278,  # pytest (py3.10, full), url-slash-run
-    "parsers":        0.0951,  # pytest (py3.10, base), command-tokens (run 48481087012)
+    "parsers":        0.1466,  # pytest (py3.12.2, full), comment-heavy, every reading (run 49982453160)
     "a2a":            0.0019,  # pytest (py3.10, full), id-encoded-traversal
     "result_read":    5.2559,  # pytest (py3.10, full), results-bare-hosts
 }
