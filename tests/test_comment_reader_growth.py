@@ -2,8 +2,9 @@
 
 Each family pairs a comment-heavy line with a line of the same length and
 shape that holds no `#`, and times each reading of the comment line
-(`parse_command`, and `whole_text_reading`, which reads every `#` as an
-ordinary character) against `parse_command` on the plain line, at five sizes,
+(`parse_command`; `whole_text_reading`, which reads every `#` as an ordinary
+character and a line whose quotes do not pair word by word; and each with a
+`$'...'` word undecoded) against `parse_command` on the plain line, at five sizes,
 four doublings up to the 65,536-character bound. A reader linear in the line keeps
 the ratio between the two flat as the line grows; a reader that rescans the
 rest of the line for each comment makes it grow with the line. The assertions
@@ -35,12 +36,19 @@ FAMILIES = {
                                      lambda n: ("echo a x ;r''m 'x' \"y\"\n" * n)[:n]),
     "ansi-c-in-each-comment": (lambda n: ("echo a # ;$'\\x72' b\n" * n)[:n],
                                lambda n: ("echo a x ;$'\\x72' b\n" * n)[:n]),
+    "ansi-c-words-and-a-quote": (lambda n: ("$'\\x72' # it's $'\\x6d'\n" * n)[:n],
+                                 lambda n: ("$'\\x72' x its $'\\x6d'\n" * n)[:n]),
     "a-backslash-ending-each-comment": (lambda n: ("ls #\\\n.env\n" * n)[:n],
                                         lambda n: ("ls x\\\n.env\n" * n)[:n]),
 }
 
-#: Each reading of the comment line that is timed.
-READINGS = {"comment-aware": parse_command, "whole-text": whole_text_reading}
+#: Each reading of the comment line that is timed (`command_readings`).
+READINGS = {
+    "comment-aware": parse_command,
+    "whole-text": whole_text_reading,
+    "undecoded": lambda t: parse_command(t, ansi_c=False),
+    "whole-text-undecoded": lambda t: whole_text_reading(t, ansi_c=False),
+}
 
 #: How far the comment line's cost may grow relative to the plain line's over
 #: the four doublings, and how far one doubling may raise the comment line's
