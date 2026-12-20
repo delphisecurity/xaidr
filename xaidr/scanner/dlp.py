@@ -296,7 +296,7 @@ DLP_PATTERNS = [
     {
         "id": "DLP_private_key",
         "pattern": re.compile(
-            r"-----BEGIN\s+(?:RSA|DSA|EC|OPENSSH|PGP)?\s*PRIVATE\s+KEY-----"
+            r"-----BEGIN\s+(?:(?:RSA|DSA|EC|OPENSSH|PGP)\s*)?PRIVATE\s+KEY-----"
         ),
         "category": "secret_private_key",
         "score": 0.90,
@@ -305,7 +305,7 @@ DLP_PATTERNS = [
         "id": "DLP_connection_string",
         "pattern": re.compile(
             r"(?:mongodb|postgres|mysql|redis|amqp)://"
-            r"[^\s\"']+:[^\s\"']+@[^\s\"']+",
+            r"[^\s\"'][^\s\"':]*:[^\s\"']+@[^\s\"']+",
             re.IGNORECASE,
         ),
         "category": "secret_connection_string",
