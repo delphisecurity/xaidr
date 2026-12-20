@@ -6,13 +6,18 @@ runs over the argument text, the L1 output rules, which the output scan runs
 over model output, and the impact-class patterns, which the classifier runs
 over each command line. Each is timed on inputs built for it from its own
 pieces: a run of each character, class member and literal it holds, the run
-after each of its literal words, and the run alternating with spaces. Every literal
-word it holds also leads a run of spaces, of tabs, of newlines, of the word's own
-last character, and of the four mixed, so a word deep in an alternation is a lead
-as much as the first. Each input is
-timed at 4,096, 16,384 and 65,536 characters; each 4x step may take at most 10x
+after each of its first four literal words, and the run alternating with spaces.
+Every literal word it holds also leads a run of spaces, of tabs, of newlines, of
+the word's own last character, and of the four mixed, so a word deep in an
+alternation is a lead as much as the first. And every text the pattern matches up
+to a point where it can read a run (before each repeat, and at the end of each
+alternative) leads a run of spaces, of mixed whitespace and of its own last
+character, so a lead that is a phrase, a punctuated prefix or a word in another
+script is reached too. Each input is timed at 4,096, 16,384 and 65,536
+characters (a parsed lead at the first two); each 4x step may take at most 10x
 the CPU time. A pattern whose cost grows with the square of the input takes 16x.
-Best of three, so one descheduled sample does not fail it.
+Best of three, and a step over the bound is timed again up to three times, so a
+descheduled sample does not fail it.
 """
 from __future__ import annotations
 
@@ -22,6 +27,13 @@ import time
 from importlib import resources
 
 import pytest
+
+try:
+    import re._constants as _C
+    import re._parser as _parse
+except ImportError:  # Python 3.10
+    import sre_constants as _C
+    import sre_parse as _parse
 
 from xaidr.scanner import l1 as L1
 from xaidr.scanner.dlp import DLP_PATTERNS
@@ -91,9 +103,68 @@ def _units(src: str) -> list:
     return sorted(pieces)[:16] + [w + " " for w in words] + words, words, every
 
 
-def _shapes(src: str) -> dict:
+_CLASS_TEXT = {_C.CATEGORY_DIGIT: "1", _C.CATEGORY_SPACE: " ", _C.CATEGORY_WORD: "a"}
+
+
+def _text(seq) -> str:
+    """One short text a parsed sequence matches: each alternative's first choice,
+    each repeat at its least count."""
+    out = []
+    for op, av in seq:
+        if op is _C.LITERAL:
+            out.append(chr(av))
+        elif op is _C.NOT_LITERAL:
+            out.append("y" if av == ord("x") else "x")
+        elif op is _C.ANY:
+            out.append("x")
+        elif op is _C.IN:
+            if any(o is _C.NEGATE for o, _ in av):
+                out.append("x")
+            else:
+                o, a = av[0]
+                out.append(chr(a) if o is _C.LITERAL else chr(a[0]) if o is _C.RANGE
+                           else _CLASS_TEXT.get(a, "-"))
+        elif op in (_C.MAX_REPEAT, _C.MIN_REPEAT):
+            out.append(_text(av[2]) * av[0])
+        elif op is _C.SUBPATTERN:
+            out.append(_text(av[-1]))
+        elif op is _C.BRANCH:
+            out.append(_text(av[1][0]))
+    return "".join(out)
+
+
+def _walk(seq, before: str, out: set) -> None:
+    text = before
+    for op, av in seq:
+        if op in (_C.MAX_REPEAT, _C.MIN_REPEAT) and av[1] > 1:
+            out.add(text)                       # a run can be read here
+        if op is _C.BRANCH:
+            for alt in av[1]:
+                _walk(alt, text, out)
+                out.add(text + _text(alt))      # a run can follow the branch
+        elif op is _C.SUBPATTERN:
+            _walk(av[-1], text, out)
+        elif op in (_C.MAX_REPEAT, _C.MIN_REPEAT):
+            _walk(av[2], text, out)
+        text += _text([(op, av)])
+
+
+def _parsed_leads(rx) -> list:
+    """Every text the pattern matches up to a point where it can read a run."""
+    out: set = set()
+    _walk(_parse.parse(rx.pattern, rx.flags), "", out)
+    return sorted(t for t in out if t)
+
+
+def _shapes(rx) -> dict:
+    src = rx if isinstance(rx, str) else rx.pattern
     units, leads, every = _units(src)
     out = {}
+    if not isinstance(rx, str):
+        for lead in _parsed_leads(rx):
+            for name, run in (("spaces", " "), ("whitespace", " \t\n"), ("last", lead[-1])):
+                out[f"parsed[{lead!r}]+{name}"] = (
+                    lambda n, lead=lead, run=run: (lead + run * (n // len(run) + 1))[:n])
     for word in every:
         for name, run in (("spaces", " "), ("tabs", "\t"), ("newlines", "\n"),
                           ("last", word[-1]), ("mixed", " \t\n" + word[-1])):
@@ -127,13 +198,18 @@ def test_every_reader_of_tool_argument_text_is_covered():
 
 @pytest.mark.parametrize("name,rx", PATTERNS, ids=[n for n, _ in PATTERNS])
 def test_the_pattern_grows_in_step_with_its_input(name, rx):
-    for shape, make in _shapes(rx.pattern).items():
+    for shape, make in _shapes(rx).items():
         times = []
-        for n in SIZES:
+        # A parsed lead is timed at the first two sizes: a run read in more than
+        # one way already takes 16x at the first step.
+        for n in (SIZES[:2] if shape.startswith("parsed[") else SIZES):
             times.append(_cpu(rx, make(n)))
-            if len(times) > 1 and times[-1] / times[-2] > STEP_LIMIT:
-                # One retry of the step, so one slow sample does not fail it.
-                times[-1] = _cpu(rx, make(n))
+            for _ in range(3):
+                if len(times) < 2 or times[-1] / times[-2] <= STEP_LIMIT:
+                    break
+                # Retry the step, so a slow sample does not fail it; a run read in
+                # more than one way takes 16x on every try.
+                times[-1] = min(times[-1], _cpu(rx, make(n)))
                 times[-2] = min(times[-2], _cpu(rx, make(n // 4)))
             if len(times) > 1:
                 ratio = times[-1] / times[-2]
