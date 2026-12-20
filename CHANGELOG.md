@@ -63,17 +63,21 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   65,536-character input bound, in each of its readings (as the shell reads the
   line, whole text, with `$'...'` undecoded, and with `$"` read as `"`);
   `tests/test_comment_reader_growth.py` asserts it at five sizes.
-- Every rule pattern that reads tool-argument text (the L1 input rules, the
-  DLP patterns and the impact-class patterns) is timed on inputs built from its
-  own pieces, alone and after each literal word it holds, at 4,096, 16,384 and
-  65,536 characters, and each 4x step takes at most 10x the time
+- Every rule pattern that reads tool-argument text or model output (the L1
+  input rules, the L1 output rules, the DLP patterns and the impact-class
+  patterns) is timed on inputs built from its own pieces, alone and after its
+  first four literal words, and on every literal word it holds followed by a
+  run of spaces, of tabs, of newlines, of the word's last character and of the
+  four mixed, at 4,096, 16,384 and 65,536 characters, and each 4x step takes at
+  most 10x the time
   (`tests/test_rule_pattern_growth.py`). `LLM06_bulk_export`,
   `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
   `LLM01_delimiter_injection`, `SHELL_credential_file_redirect`, `DLP_jwt`,
-  `LLM02_xss_payload_injection` and `LLM02_covert_output_modification` are
-  written to read a run once. On generated inputs each matches exactly the
-  inputs its earlier form matches (`tests/test_rule_pattern_rewrites.py`). Seven
-  record the same matched text; `SHELL_credential_file_redirect` records text
+  `LLM02_xss_payload_injection`, `LLM02_covert_output_modification`,
+  `ASI06_persistent_injection` and `OUT_echo_persona_activated` are written to
+  read a run once. On generated inputs each matches exactly the inputs its
+  earlier form matches (`tests/test_rule_pattern_rewrites.py`). Nine record the
+  same matched text; `SHELL_credential_file_redirect` records text
   that starts at the last `<` before the path.
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, command words spelled with quotes or escapes in
