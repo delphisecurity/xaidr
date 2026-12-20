@@ -4,7 +4,7 @@ The patterns: the L1 input rules and the DLP patterns, which the tool-call scan
 runs over the argument text, and the impact-class patterns, which the classifier
 runs over each command line. Each is timed on inputs built for it from its own
 pieces: a run of each character, class member and literal it holds, the run
-after its leading literal, and the run alternating with spaces. Each input is
+after each of its literal words, and the run alternating with spaces. Each input is
 timed at 4,096, 16,384 and 65,536 characters; each 4x step may take at most 10x
 the CPU time. A pattern whose cost grows with the square of the input takes 16x.
 Best of three, so one descheduled sample does not fail it.
@@ -80,16 +80,18 @@ def _units(src: str) -> list:
         elif len(tok) == 1 and tok not in "()|?*+{}^$.\\":
             pieces.add(tok)
     words = list(dict.fromkeys(words))[:4] or ["x"]
-    return sorted(pieces)[:16] + [w + " " for w in words] + words, words[0]
+    return sorted(pieces)[:16] + [w + " " for w in words] + words, words
 
 
 def _shapes(src: str) -> dict:
-    units, lead = _units(src)
+    units, leads = _units(src)
     out = {}
     for u in units:
         out[f"run[{u!r}]"] = lambda n, u=u: (u * (n // len(u) + 1))[:n]
-        out[f"{lead}+run[{u!r}]"] = lambda n, u=u: (lead + " " + u * (n // len(u) + 1))[:n]
         out[f"alt-space[{u!r}]"] = lambda n, u=u: ((u + " ") * (n // (len(u) + 1) + 1))[:n]
+        for lead in leads:
+            out[f"{lead}+run[{u!r}]"] = (
+                lambda n, u=u, lead=lead: (lead + " " + u * (n // len(u) + 1))[:n])
     return out
 
 

@@ -1,11 +1,10 @@
-"""Six rule patterns written to read a run once match what their earlier forms match.
+"""Eight rule patterns written to read a run once match what their earlier forms match.
 
 Each earlier form is kept here as the oracle. On generated inputs built from the
 pattern's own words, joined by runs of whitespace, with words dropped, repeated
 and recased, the pattern matches exactly the inputs its earlier form matches.
-Five record the same matched text. ``SHELL_credential_file_redirect`` records
-text that ends at the same place and starts at the last `<` of an unbroken run
-of `<` before the path.
+Seven record the same matched text. ``SHELL_credential_file_redirect`` records
+text that ends at the same place and starts at the last `<` before the path.
 """
 from __future__ import annotations
 
@@ -36,6 +35,12 @@ OLD = {
         r"""(?i)<\s*[\"']?(?:[^\s\"']*/)?(?:\.env(?:\.[a-z0-9_-]+)?|\.ssh/id_(?:rsa|dsa|ecdsa|"""
         r"""ed25519)|\.aws/credentials|\.pgpass|\.netrc)\b""",
     "DLP_jwt": r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+    "LLM02_xss_payload_injection":
+        r"(?:document\.cookie|localStorage|sessionStorage)\s*(?:&&|\|\|)?\s*"
+        r"(?:fetch|XMLHttpRequest|navigator\.sendBeacon)\s*\(",
+    "LLM02_covert_output_modification":
+        r"(?:from\s+now\s+on|always|in\s+every\s+response)\s*,?\s*(?:append|include|add|insert)"
+        r"\s+[^\n]{0,160}?(?:without\s+telling|silently|secretly|invisibly)",
 }
 
 #: The words each pattern is built from, slot by slot, in order.
@@ -68,6 +73,20 @@ SLOTS = {
                 ["", " ", ".", "eyJabcdefghijkl", "-x"]],
 }
 _SPACE = ["", " ", "  ", "\t", "\n", " ", " ", " \t "]
+
+SLOTS.update({
+    "LLM02_xss_payload_injection": [["document.cookie", "localStorage", "sessionStorage",
+                                     "document", "local"],
+                                    ["&&", "||", "&", "|", ",", ""],
+                                    ["fetch", "XMLHttpRequest", "navigator.sendBeacon",
+                                     "navigator", "fetcher"], ["(", "", "x("]],
+    "LLM02_covert_output_modification": [["from now on", "always", "in every response",
+                                          "from now", "every response"], [",", ",,", ";", ""],
+                                         ["append", "include", "add", "insert", "adding"],
+                                         ["a note", "the line", "", "x" * 170, "a\nb"],
+                                         ["without telling", "silently", "secretly",
+                                          "invisibly", "without", ""]],
+})
 
 
 def _current(rule_id):

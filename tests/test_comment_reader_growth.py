@@ -4,7 +4,7 @@ Each family pairs a comment-heavy line with a line of the same length and
 shape that holds no `#`, and times each reading of the comment line
 (`parse_command`; `whole_text_reading`, which reads every `#` as an ordinary
 character and a line whose quotes do not pair word by word; and each with a
-`$'...'` word undecoded) against `parse_command` on the plain line, at five sizes,
+`$'...'` word undecoded, and with each `$"` read as `"`) against `parse_command` on the plain line, at five sizes,
 four doublings up to the 65,536-character bound. A reader linear in the line keeps
 the ratio between the two flat as the line grows; a reader that rescans the
 rest of the line for each comment makes it grow with the line. The assertions
@@ -16,7 +16,7 @@ import time
 import pytest
 
 from xaidr.scanner.command_parse import (
-    _MAX_INPUT_CHARS, parse_command, whole_text_reading)
+    _MAX_INPUT_CHARS, locale_text, parse_command, whole_text_reading)
 
 SIZES = tuple(_MAX_INPUT_CHARS >> k for k in (4, 3, 2, 1, 0))     # 4,096 … 65,536
 
@@ -48,6 +48,7 @@ READINGS = {
     "whole-text": whole_text_reading,
     "undecoded": lambda t: parse_command(t, ansi_c=False),
     "whole-text-undecoded": lambda t: whole_text_reading(t, ansi_c=False),
+    "locale": lambda t: parse_command(locale_text(t)),
 }
 
 #: How far the comment line's cost may grow relative to the plain line's over

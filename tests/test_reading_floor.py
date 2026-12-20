@@ -47,7 +47,9 @@ def test_the_floor_covers_every_family():
         floor = json.load(fh)["rows"]
     families = collections.Counter(cid.split("/")[0] for cid in floor)
     for family in ("comment", "list", "container", "host", "bound", "everyday", "split",
-                   "spelled", "continued", "restarted", "plain-spelled"):
+                   "spelled", "continued", "restarted", "plain-spelled", "hash-quote",
+                   "heredoc-quote", "ansi-quote", "locale", "ansi-escape", "later-word",
+                   "per-item", "escaped", "comment-class"):
         assert families[family] > 0, (
             f"the floor holds no {family} row, so a reading of that family can "
             f"fall without this test seeing it")

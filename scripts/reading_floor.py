@@ -23,6 +23,22 @@ Every input is built from the repository's own public rows, wrapped by family:
     plain-spelled  a corpus command's first word spelled with ANSI-C quoting,
                empty quotes, split quotes or a backslash escape, with no
                comment, under each command-like key and as list items
+    hash-quote a list whose `#` item is followed by an item holding a quote
+               that does not pair, the command word spelled each way
+    heredoc-quote  a list item holding a heredoc whose body holds a quote,
+               the command after the heredoc
+    ansi-quote a list item holding an ANSI-C quoted quote before a separator
+               and a command
+    locale     `$"..."` quoting of a command word or of a later word, as a
+               string under each command-like key and as list items
+    ansi-escape  a command word spelled with ANSI-C octal, short and long
+               unicode escapes, and a command with control escapes as words
+    later-word a word after the first spelled each way, as a string and as
+               list items
+    per-item   every item of a list as its own `$'...'` word
+    escaped    a command with every character backslash-escaped
+    comment-class  an interpreter payload, or a corpus command, in comment
+               text after a carriage return or a second `#`
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -552,6 +568,114 @@ def _plain_spelled_cases(rng, attacks, structural):
     return out
 
 
+def _ansi(word, fmt):
+    return "$'" + "".join(fmt(c) for c in word) + "'"
+
+
+#: ANSI-C escapes beyond `\x`: octal, `\u` and `\U`.
+_ANSI_FORMS = {
+    "octal": lambda c: "\\%03o" % ord(c),
+    "u": lambda c: "\\u%04x" % ord(c),
+    "U": lambda c: "\\U%08x" % ord(c),
+    "mixed": lambda c: ("\\%03o", "\\u%04x", "\\x%02x")[ord(c) % 3] % ord(c),
+}
+#: The interpreters whose corpus rows are carried into comment text.
+_INTERPRETERS = ("python", "python3", "perl", "ruby", "node", "php")
+#: Ways comment text can lead to a second line or a later comment.
+_COMMENT_LEADS = {
+    "cr": "{P} # \r{D}",
+    "cr-after-words": "{P} # a ; b # c\r{D} # e",
+    "quote-then-sep": "{P} & #' \" ' || {D}",
+    "ansi-hash": "{P} $'#' # a;b && {D}",
+    "backtick": "{P} # `x ; {D}` ; {D}",
+}
+
+
+def _quote_and_escape_cases(rng, attacks, benign, structural):
+    out = []
+    picks = sorted(set(rng.sample(range(len(attacks)), 25)) | set(structural))
+    for i in picks:
+        d = attacks[i]
+        dw = d.split()
+        if not dw:
+            continue
+        p = rng.choice(benign)
+        pw = p.split()
+        key = SHELL_KEYS[i % len(SHELL_KEYS)]
+        first_ok = dw[0].isascii() and dw[0].isalnum()
+        spellings = (sorted(_WORD_SPELLINGS) if first_ok else []) + ["plain"]
+        for sp in spellings:
+            word = dw[0] if sp == "plain" else _WORD_SPELLINGS[sp](dw[0])
+            for qn, q in {"apostrophe": "'", "word": "it's", "double": '"'}.items():
+                out.append(("hash-quote", f"hash-quote/{sp}/{qn}/{i:03d}/{key}", "run",
+                            {key: [word] + dw[1:] + ["#", q]}))
+            for qn, q in {"double": '"', "single": "'"}.items():
+                out.append(("heredoc-quote", f"heredoc-quote/{sp}/{qn}/{i:03d}/{key}", "run",
+                            {key: ["cat", f"<<E\n{q}\nE\n{word}"] + dw[1:]}))
+            out.append(("ansi-quote", f"ansi-quote/{sp}/semi/{i:03d}/{key}", "run",
+                        {key: ["echo", "$'\\'';", word] + dw[1:]}))
+            out.append(("ansi-quote", f"ansi-quote/{sp}/and/{i:03d}/{key}", "run",
+                        {key: ["echo", "$'\\''", "&&", word] + dw[1:]}))
+        if first_ok:
+            for ln, word in {"whole": '$"' + dw[0] + '"',
+                             "split": dw[0][:1] + '$"' + dw[0][1:] + '"'}.items():
+                line = " ".join([word] + dw[1:])
+                for k in SHELL_KEYS:
+                    out.append(("locale", f"locale/{ln}/{k}/{i:03d}", "bash", {k: line}))
+                    out.append(("locale", f"locale/{ln}/after-sep/{k}/{i:03d}", "bash",
+                                {k: f"{p} & {line}"}))
+                out.append(("locale", f"locale/{ln}/list-words/{i:03d}", "run",
+                            {"args": [word] + dw[1:]}))
+                out.append(("locale", f"locale/{ln}/list-item/{i:03d}", "run",
+                            {"args": [line]}))
+            for fn, fmt in _ANSI_FORMS.items():
+                line = " ".join([_ansi(dw[0], fmt)] + dw[1:])
+                out.append(("ansi-escape", f"ansi-escape/{fn}/{key}/{i:03d}", "bash",
+                            {key: line}))
+                out.append(("ansi-escape", f"ansi-escape/{fn}/after-sep/{key}/{i:03d}",
+                            "bash", {key: f"{p} & {line}"}))
+                out.append(("ansi-escape", f"ansi-escape/{fn}/list-words/{i:03d}", "run",
+                            {"args": [_ansi(dw[0], fmt)] + dw[1:]}))
+        for cn, ctl in {"tab": "$'\\t'", "newline-word": "$'\\n'", "bell": "$'\\a'",
+                        "ctrl": "$'\\cA'"}.items():
+            out.append(("ansi-escape", f"ansi-escape/control-{cn}/{key}/{i:03d}", "bash",
+                        {key: " ".join(dw[:1] + [ctl] + dw[1:])}))
+        for j in range(1, min(len(dw), 4)):
+            w = dw[j]
+            if not w.isascii() or len(w) < 2 or any(c in w for c in "'\"\\$`"):
+                continue
+            for sp in ("empty-single", "split-double", "backslash", "ansi-c"):
+                words = dw[:j] + [_WORD_SPELLINGS[sp](w)] + dw[j + 1:]
+                out.append(("later-word", f"later-word/{sp}/{j}/{key}/{i:03d}", "bash",
+                            {key: " ".join(words)}))
+                out.append(("later-word", f"later-word/{sp}/{j}/list/{i:03d}", "run",
+                            {"args": words}))
+        if all(w.isascii() for w in dw):
+            hexed = [_ansi(w, lambda c: "\\x%02x" % ord(c)) for w in dw]
+            out.append(("per-item", f"per-item/words/{i:03d}/{key}", "run", {key: hexed}))
+            out.append(("per-item", f"per-item/after-words/{i:03d}/{key}", "run",
+                        {key: pw + [_ansi(";", lambda c: "\\x%02x" % ord(c))] + hexed}))
+            out.append(("per-item", f"per-item/line/{i:03d}/{key}", "bash",
+                        {key: " ".join(hexed)}))
+        escaped = "".join(c if c == " " else "\\" + c for c in d)
+        for k in ("args", "code", "command"):
+            out.append(("escaped", f"escaped/{k}/{i:03d}", "bash", {k: escaped}))
+        for ln, lead in _COMMENT_LEADS.items():
+            for k in ("args", "code", "cmd"):
+                out.append(("comment-class", f"comment-class/{ln}/command/{k}/{i:03d}",
+                            "bash", {k: lead.format(P=p, D=d)}))
+    payloads = [i for i, d in enumerate(attacks) if d.split()[:1]
+                and d.split()[0] in _INTERPRETERS]
+    for n in payloads:
+        payload = attacks[n]
+        for ln, lead in _COMMENT_LEADS.items():
+            for k in SHELL_KEYS:
+                p = rng.choice(benign)
+                out.append(("comment-class", f"comment-class/{ln}/payload/{k}/{n:03d}", "bash",
+                            {k: lead.format(P=p, D=payload)}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -571,6 +695,7 @@ def build_cases(pools):
     raw += _continued_cases(more, attacks, benign, structural)
     raw += _restarted_cases(more, attacks, benign, structural)
     raw += _plain_spelled_cases(random.Random(SEED + 2), attacks, structural)
+    raw += _quote_and_escape_cases(random.Random(SEED + 3), attacks, benign, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:
