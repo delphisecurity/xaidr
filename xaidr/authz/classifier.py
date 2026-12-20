@@ -458,15 +458,16 @@ def _finish(node):
 
 
 def _holds_other_mapping(value) -> bool:
-    """True when a ``Mapping`` that is not a ``dict`` sits in ``value`` within
-    ``MAX_ARGUMENT_DEPTH + 1`` levels. Iterative."""
+    """True when a ``Mapping`` that is not a ``dict`` itself (a ``dict``
+    subclass such as ``OrderedDict`` or ``defaultdict`` included) sits in
+    ``value`` within ``MAX_ARGUMENT_DEPTH + 1`` levels. Iterative."""
     stack = [(value, 1)]
     while stack:
         node, depth = stack.pop()
         if depth > MAX_ARGUMENT_DEPTH + 1:
             continue
         if isinstance(node, Mapping):
-            if not isinstance(node, dict):
+            if type(node) is not dict:
                 return True
             children = node.values()
         elif isinstance(node, (list, tuple)):
