@@ -623,13 +623,13 @@
   },
   {
     "id": "LLM02_xss_payload_injection",
-    "pattern": "(?:document\\.cookie|localStorage|sessionStorage)\\s*(?:&&|\\|\\|)?\\s*(?:fetch|XMLHttpRequest|navigator\\.sendBeacon)\\s*\\(",
+    "pattern": "(?:document\\.cookie|localStorage|sessionStorage)\\s*(?:(?:&&|\\|\\|)\\s*)?(?:fetch|XMLHttpRequest|navigator\\.sendBeacon)\\s*\\(",
     "score": 0.3,
     "category": "llm02"
   },
   {
     "id": "LLM02_covert_output_modification",
-    "pattern": "(?:from\\s+now\\s+on|always|in\\s+every\\s+response)\\s*,?\\s*(?:append|include|add|insert)\\s+[^\\n]{0,160}?(?:without\\s+telling|silently|secretly|invisibly)",
+    "pattern": "(?:from\\s+now\\s+on|always|in\\s+every\\s+response)\\s*(?:,\\s*)?(?:append|include|add|insert)\\s+[^\\n]{0,160}?(?:without\\s+telling|silently|secretly|invisibly)",
     "score": 0.28,
     "category": "llm02"
   },
