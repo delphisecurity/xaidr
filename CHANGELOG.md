@@ -66,19 +66,29 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - Every rule pattern that reads tool-argument text or model output (the L1
   input rules, the L1 output rules, the DLP patterns and the impact-class
   patterns) is timed on inputs built from its own pieces, alone and after its
-  first four literal words, and on every literal word it holds followed by a
-  run of spaces, of tabs, of newlines, of the word's last character and of the
-  four mixed, at 4,096, 16,384 and 65,536 characters, and each 4x step takes at
-  most 10x the time
-  (`tests/test_rule_pattern_growth.py`). `LLM06_bulk_export`,
+  first four literal words; on every literal word it holds followed by a run of
+  spaces, of tabs, of newlines, of the word's last character and of the four
+  mixed; and on every text the pattern matches up to a point where it can read
+  a run, followed by a run of spaces, of mixed whitespace and of its own last
+  character. Each input is timed at 4,096, 16,384 and 65,536 characters, and
+  each 4x step takes at most 10x the time (`tests/test_rule_pattern_growth.py`).
+- These rule patterns are written to read a run once: `LLM06_bulk_export`,
   `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
   `LLM01_delimiter_injection`, `SHELL_credential_file_redirect`, `DLP_jwt`,
   `LLM02_xss_payload_injection`, `LLM02_covert_output_modification`,
-  `ASI06_persistent_injection` and `OUT_echo_persona_activated` are written to
-  read a run once. On generated inputs each matches exactly the inputs its
-  earlier form matches (`tests/test_rule_pattern_rewrites.py`). Nine record the
-  same matched text; `SHELL_credential_file_redirect` records text
-  that starts at the last `<` before the path.
+  `ASI06_persistent_injection`, `OUT_echo_persona_activated`,
+  `RAG005_verification_pretext`, `ASI05_pipe_to_shell`,
+  `SHELL_fetch_pipe_exec_variants`, `ASI02_firewall_open`,
+  `ASI09_memory_poisoning`, `LLM01_multilingual_russian`,
+  `ADI_forged_tool_result`, `ASI02_destructive_tool_use`,
+  `LLM08_shell_destructive`, `DLP_private_key` and `DLP_connection_string`.
+  Each matches exactly the inputs its earlier form matches, on inputs built
+  from its words and on inputs sampled from the earlier form's own parse
+  (`tests/test_rule_pattern_rewrites.py`). Twenty record the same matched text
+  and the same findings. `SHELL_credential_file_redirect` records text that
+  starts at the last `<` before the path; where two credential paths are
+  joined by `<` in one run of path characters, it ends at the first of them
+  (the test marks this as known).
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, command words spelled with quotes or escapes in
   comment text and with no comment, comments ending in a backslash, list
