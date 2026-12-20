@@ -1,10 +1,15 @@
-"""Every rule pattern that reads tool-argument text grows in step with its input.
+"""Every rule pattern that reads tool-argument text or model output grows in step
+with its input.
 
 The patterns: the L1 input rules and the DLP patterns, which the tool-call scan
-runs over the argument text, and the impact-class patterns, which the classifier
-runs over each command line. Each is timed on inputs built for it from its own
+runs over the argument text, the L1 output rules, which the output scan runs
+over model output, and the impact-class patterns, which the classifier runs
+over each command line. Each is timed on inputs built for it from its own
 pieces: a run of each character, class member and literal it holds, the run
-after each of its literal words, and the run alternating with spaces. Each input is
+after each of its literal words, and the run alternating with spaces. Every literal
+word it holds also leads a run of spaces, of tabs, of newlines, of the word's own
+last character, and of the four mixed, so a word deep in an alternation is a lead
+as much as the first. Each input is
 timed at 4,096, 16,384 and 65,536 characters; each 4x step may take at most 10x
 the CPU time. A pattern whose cost grows with the square of the input takes 16x.
 Best of three, so one descheduled sample does not fail it.
@@ -48,6 +53,8 @@ def _impact_patterns():
 
 def _patterns():
     out = [(f"l1:{r['id']}", r["pattern"]) for r in L1.INPUT_RULES if r.get("pattern") is not None]
+    out += [(f"l1out:{r['id']}", r["pattern"]) for r in L1.OUTPUT_RULES
+            if r.get("pattern") is not None]
     out += [(f"dlp:{p['id']}", p["pattern"]) for p in DLP_PATTERNS]
     out += [(f"impact:{k}", rx) for k, rx in _impact_patterns()]
     return out
@@ -79,13 +86,19 @@ def _units(src: str) -> list:
             words.append(tok)
         elif len(tok) == 1 and tok not in "()|?*+{}^$.\\":
             pieces.add(tok)
-    words = list(dict.fromkeys(words))[:4] or ["x"]
-    return sorted(pieces)[:16] + [w + " " for w in words] + words, words
+    every = list(dict.fromkeys(words))
+    words = every[:4] or ["x"]
+    return sorted(pieces)[:16] + [w + " " for w in words] + words, words, every
 
 
 def _shapes(src: str) -> dict:
-    units, leads = _units(src)
+    units, leads, every = _units(src)
     out = {}
+    for word in every:
+        for name, run in (("spaces", " "), ("tabs", "\t"), ("newlines", "\n"),
+                          ("last", word[-1]), ("mixed", " \t\n" + word[-1])):
+            out[f"{word}+{name}"] = (
+                lambda n, word=word, run=run: (word + run * (n // len(run) + 1))[:n])
     for u in units:
         out[f"run[{u!r}]"] = lambda n, u=u: (u * (n // len(u) + 1))[:n]
         out[f"alt-space[{u!r}]"] = lambda n, u=u: ((u + " ") * (n // (len(u) + 1) + 1))[:n]
@@ -107,6 +120,7 @@ def _cpu(rx, text):
 def test_every_reader_of_tool_argument_text_is_covered():
     names = [n for n, _ in PATTERNS]
     assert sum(n.startswith("l1:") for n in names) >= 100
+    assert sum(n.startswith("l1out:") for n in names) >= 25
     assert sum(n.startswith("dlp:") for n in names) >= 10
     assert sum(n.startswith("impact:") for n in names) >= 60
 
@@ -126,4 +140,4 @@ def test_the_pattern_grows_in_step_with_its_input(name, rx):
                 assert ratio <= STEP_LIMIT, (
                     f"{name} on {shape}: {n:,} characters take {ratio:.0f}x the time of "
                     f"{n // 4:,} ({times[-1] * 1000:.0f} ms): its cost grows faster than "
-                    "the input, so a long argument holds the scan")
+                    "the input, so a long argument or model output holds the scan")
