@@ -27,13 +27,28 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   out and its escapes kept, in every reading of a command line: with no
   comment, in comment text and in list items (`command_readings`). The
   stricter reading wins, for the class and for the findings.
+- A `$"..."` word is read both as written and as the plain double-quoted word
+  (`locale_text`), in every reading of a command line and by the content rules.
+  The stricter reading wins.
 - An argument list under a shell key is read as its words, as one command line
   joined with single spaces (with its quotes read literally, and as the shell
-  reads them when they pair up), and each item that holds whitespace as a line
-  of its own. The strictest reading wins. A separator inside an item, or as an
-  item of its own, separates commands. An apostrophe inside an item does not
-  block by itself. A list nested in a list under a shell key is read the same
-  way.
+  reads them, also when they do not pair up), and each item that holds
+  whitespace as a line of its own. The strictest reading wins, for the action,
+  the class and the tier, so a list reads no milder than the command line its
+  items form. In the separate-words reading, an item that is a separator (`;`,
+  `&&`, `||`, `|`, `&`) ends the command before it, so a later operand is read
+  as an operand of the later command. A separator inside an item, or as an item
+  of its own, separates commands in the joined line. An apostrophe inside an
+  item does not block by itself. A list nested in a list under a shell key is
+  read the same way.
+- A string under `args` or `code` whose quotes do not pair up is read with its
+  quotes taken literally and as written, with every reading of it (comment
+  text included); the strictest wins, for the class and the tier as for the
+  action.
+- A command line one of whose readings gives no class keeps the default class
+  (`unknown`, `medium`; rule `shell.without_class`) when another gives a lower
+  one, and so does a value read as several lines when one of its lines gives
+  no class. A class at or above the default tier keeps its own name.
 - The content rules also read the command line a list (or tuple) forms, its
   items joined with single spaces, after the tool name, as they read the
   argument text: for a list under `command`, `cmd`, `script`, `args`, `shell`
@@ -42,24 +57,32 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   "secret"]` is blocked as `ps aux | grep -i secret` is.
 - Any `collections.abc.Mapping` is read as a dictionary, at the top level and
   nested: `MappingProxyType`, `UserDict`, `ChainMap`, `OrderedDict`,
-  `defaultdict` and any other mapping.
+  `defaultdict` and any other mapping. Each gives the action, class, tier and
+  findings of the dict with the same items.
 - The comment reader's cost grows linearly with the input, up to the
-  65,536-character input bound; `tests/test_comment_reader_growth.py` asserts
-  it at five sizes.
+  65,536-character input bound, in each of its readings (as the shell reads the
+  line, whole text, with `$'...'` undecoded, and with `$"` read as `"`);
+  `tests/test_comment_reader_growth.py` asserts it at five sizes.
 - Every rule pattern that reads tool-argument text (the L1 input rules, the
   DLP patterns and the impact-class patterns) is timed on inputs built from its
-  own pieces at 4,096, 16,384 and 65,536 characters, and each 4x step takes at
-  most 10x the time (`tests/test_rule_pattern_growth.py`).
-  `LLM06_bulk_export`, `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
-  `LLM01_delimiter_injection`, `SHELL_credential_file_redirect` and `DLP_jwt`
-  are written to read a run once. On generated inputs each matches exactly the
-  inputs its earlier form matches (`tests/test_rule_pattern_rewrites.py`), with
-  the same matched text; `SHELL_credential_file_redirect` records text that
-  starts at the last `<` of an unbroken run of `<` before the path.
+  own pieces, alone and after each literal word it holds, at 4,096, 16,384 and
+  65,536 characters, and each 4x step takes at most 10x the time
+  (`tests/test_rule_pattern_growth.py`). `LLM06_bulk_export`,
+  `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
+  `LLM01_delimiter_injection`, `SHELL_credential_file_redirect`, `DLP_jwt`,
+  `LLM02_xss_payload_injection` and `LLM02_covert_output_modification` are
+  written to read a run once. On generated inputs each matches exactly the
+  inputs its earlier form matches (`tests/test_rule_pattern_rewrites.py`). Seven
+  record the same matched text; `SHELL_credential_file_redirect` records text
+  that starts at the last `<` before the path.
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, command words spelled with quotes or escapes in
   comment text and with no comment, comments ending in a backslash, list
-  shapes, argument container types, host spellings, bounds) and
+  shapes, a `#` item followed by an unpaired quote, a quote in a heredoc body
+  of a list item, `$'\''` in a list item, `$"..."` quoting, ANSI-C octal,
+  `\u`, `\U` and control escapes, spelled command words in later words, a
+  `$'...'` word per item, every character backslash-escaped, a class or tier
+  from comment text, argument container types, host spellings, bounds) and
   `tests/fixtures/reading_floor.json` holds the verdict each one must not fall
   below. `tests/test_reading_floor.py` asserts, row by row, that no call reads
   milder than its floor.
