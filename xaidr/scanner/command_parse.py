@@ -344,8 +344,11 @@ def command_readings(text: str) -> List[tuple]:
     ``alternative`` False. The others, each ``alternative``, are the whole
     text with ``#`` an ordinary character (when the line holds a ``#``) and,
     when the line holds a ``$'...'`` word, each of those readings with that
-    word not decoded. The strictest reading wins; an alternative reading
-    never makes a line one that could not be read. Never raises."""
+    word not decoded, and, when the line holds ``$"``, the line with each
+    ``$"...."`` read as the double-quoted word it is when no translation is
+    installed (:func:`locale_text`), read both ways. The strictest reading
+    wins; an alternative reading never makes a line one that could not be
+    read. Never raises."""
     out = [(parse_command(text), False)]
     if not isinstance(text, str):
         return out
@@ -356,7 +359,19 @@ def command_readings(text: str) -> List[tuple]:
         out.append((whole_text_reading(text), True))
         if undecoded:
             out.append((whole_text_reading(text, ansi_c=False), True))
+    if '$"' in text:
+        plain = locale_text(text)
+        out.append((parse_command(plain), True))
+        if "#" in plain:
+            out.append((whole_text_reading(plain), True))
     return out
+
+
+def locale_text(text: str) -> str:
+    """``text`` with every ``$"`` read as ``"``: a ``$"..."`` word is the
+    double-quoted word itself when no message catalog translates it, which is
+    how the shell runs it on a system with none. Linear."""
+    return text.replace('$"', '"')
 
 
 def reconstruct(text: str, comments: bool = True, ansi_c: bool = True) -> str:

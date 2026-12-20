@@ -81,6 +81,7 @@ from .value_origin._designations import source_matches as _vo_source_matches
 from .reporters import Reporter, safe_fault
 from .scanner.a2a_structural import A2AStructuralValidator, A2AIdTracker
 from .scanner.command_parse import reconstruct as _reconstruct_command
+from .scanner.command_parse import locale_text as _locale_text
 from .scanner.canonicalize import canonicalize as _canonicalize
 from .scanner.privilege_action import scan_privileged_action as _privilege_findings
 from .scanner.resource_bound import scan_resource_bounds as _resource_findings
@@ -3105,8 +3106,9 @@ class DelphiSensor:
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
             for shell_command in _extract_shell_commands(arguments or {}):
                 # Every reading's reconstruction: as the shell reads the line,
-                # the whole text with `#` an ordinary character, and each with
-                # a `$'...'` word undecoded (empty when a reading adds nothing).
+                # the whole text with `#` an ordinary character, each with a
+                # `$'...'` word undecoded, and each with `$"..."` read as
+                # `"..."` (empty when a reading adds nothing).
                 rebuilts = [_reconstruct_command(shell_command)]
                 if "#" in shell_command:
                     rebuilts.append(_reconstruct_command(shell_command, comments=False))
@@ -3115,6 +3117,11 @@ class DelphiSensor:
                     if "#" in shell_command:
                         rebuilts.append(_reconstruct_command(
                             shell_command, comments=False, ansi_c=False))
+                if '$"' in shell_command:
+                    _plain = _locale_text(shell_command)
+                    rebuilts.append(_reconstruct_command(_plain))
+                    if "#" in _plain:
+                        rebuilts.append(_reconstruct_command(_plain, comments=False))
                 for rebuilt in dict.fromkeys(rebuilts):
                     if rebuilt and rebuilt != shell_command:
                         rebuilt = self._arg_normalizer().normalize(rebuilt)
