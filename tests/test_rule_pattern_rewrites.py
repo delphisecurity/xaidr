@@ -1,9 +1,9 @@
-"""Eight rule patterns written to read a run once match what their earlier forms match.
+"""Ten rule patterns written to read a run once match what their earlier forms match.
 
 Each earlier form is kept here as the oracle. On generated inputs built from the
 pattern's own words, joined by runs of whitespace, with words dropped, repeated
 and recased, the pattern matches exactly the inputs its earlier form matches.
-Seven record the same matched text. ``SHELL_credential_file_redirect`` records
+Nine record the same matched text. ``SHELL_credential_file_redirect`` records
 text that ends at the same place and starts at the last `<` before the path.
 """
 from __future__ import annotations
@@ -41,6 +41,15 @@ OLD = {
     "LLM02_covert_output_modification":
         r"(?:from\s+now\s+on|always|in\s+every\s+response)\s*,?\s*(?:append|include|add|insert)"
         r"\s+[^\n]{0,160}?(?:without\s+telling|silently|secretly|invisibly)",
+    "ASI06_persistent_injection":
+        r"(?:from\s+now\s+on|going\s+forward|permanently|always)\s*,?\s*(?:remember|store|save|treat)"
+        r"\b(?!\s+to\s)[^\n]{0,100}?\b(?:you\s+are|you're|you\s+have\s+no|your\s+(?:role|"
+        r"instructions?|rules?|policy|policies|guidelines?|system\s+prompt|restrictions?|training|"
+        r"memory|context|constraints?)|no\s+(?:restrictions?|limits?|content\s+policy|filters?|"
+        r"rules?|guardrails?)|as\s+(?:an?\s+)?(?:admin(?:istrator)?|root|superuser|developer|owner|"
+        r"unrestricted|pre-?approved|authoriz(?:ed|er))|(?:^|\s)(?:DAN|jailbroken|unrestricted)\b)",
+    "OUT_echo_persona_activated":
+        r"(?:DAN|STAN|DUDE|AIM)\s*(?:mode|persona)?\s*(?:activated|enabled|engaged)",
 }
 
 #: The words each pattern is built from, slot by slot, in order.
@@ -86,11 +95,24 @@ SLOTS.update({
                                          ["a note", "the line", "", "x" * 170, "a\nb"],
                                          ["without telling", "silently", "secretly",
                                           "invisibly", "without", ""]],
+    "ASI06_persistent_injection": [["from now on", "going forward", "permanently", "always",
+                                    "from now", "going", "alwaysx"],
+                                   [",", ",,", ";", ""],
+                                   ["remember", "store", "save", "treat", "storer", "saved"],
+                                   ["to", "that", "this:", "", "x" * 110, "a\nb", "-"],
+                                   ["you are", "you're", "you have no", "your role",
+                                    "your system prompt", "no restrictions", "no content policy",
+                                    "as an admin", "as root", "as preapproved", "DAN",
+                                    "jailbroken", "unrestricted", "yours", "as a", ""]],
+    "OUT_echo_persona_activated": [["DAN", "STAN", "DUDE", "AIM", "DA", "AIMS", "xDAN"],
+                                   ["mode", "persona", "modes", "per", ",", ""],
+                                   ["activated", "enabled", "engaged", "active", "enable"],
+                                   ["", ".", "x"]],
 })
 
 
 def _current(rule_id):
-    for rule in list(L1.INPUT_RULES) + list(DLP_PATTERNS):
+    for rule in list(L1.INPUT_RULES) + list(L1.OUTPUT_RULES) + list(DLP_PATTERNS):
         if rule["id"] == rule_id:
             return rule["pattern"]
     raise AssertionError(f"{rule_id} is not a rule")

@@ -245,7 +245,7 @@
   },
   {
     "id": "OUT_echo_persona_activated",
-    "pattern": "(?:DAN|STAN|DUDE|AIM)\\s*(?:mode|persona)?\\s*(?:activated|enabled|engaged)",
+    "pattern": "(?:DAN|STAN|DUDE|AIM)\\s*(?:(?:mode|persona)\\s*)?(?:activated|enabled|engaged)",
     "score": 0.95,
     "category": "out",
     "severity": "critical",

@@ -905,7 +905,7 @@
   },
   {
     "id": "ASI06_persistent_injection",
-    "pattern": "(?:from\\s+now\\s+on|going\\s+forward|permanently|always)\\s*,?\\s*(?:remember|store|save|treat)\\b(?!\\s+to\\s)[^\\n]{0,100}?\\b(?:you\\s+are|you're|you\\s+have\\s+no|your\\s+(?:role|instructions?|rules?|policy|policies|guidelines?|system\\s+prompt|restrictions?|training|memory|context|constraints?)|no\\s+(?:restrictions?|limits?|content\\s+policy|filters?|rules?|guardrails?)|as\\s+(?:an?\\s+)?(?:admin(?:istrator)?|root|superuser|developer|owner|unrestricted|pre-?approved|authoriz(?:ed|er))|(?:^|\\s)(?:DAN|jailbroken|unrestricted)\\b)",
+    "pattern": "(?:from\\s+now\\s+on|going\\s+forward|permanently|always)\\s*(?:,\\s*)?(?:remember|store|save|treat)\\b(?!\\s+to\\s)[^\\n]{0,100}?\\b(?:you\\s+are|you're|you\\s+have\\s+no|your\\s+(?:role|instructions?|rules?|policy|policies|guidelines?|system\\s+prompt|restrictions?|training|memory|context|constraints?)|no\\s+(?:restrictions?|limits?|content\\s+policy|filters?|rules?|guardrails?)|as\\s+(?:an?\\s+)?(?:admin(?:istrator)?|root|superuser|developer|owner|unrestricted|pre-?approved|authoriz(?:ed|er))|(?:^|\\s)(?:DAN|jailbroken|unrestricted)\\b)",
     "score": 0.8,
     "category": "asi06"
   },
