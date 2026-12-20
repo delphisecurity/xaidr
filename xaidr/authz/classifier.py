@@ -557,12 +557,34 @@ def classify_command(command: str) -> Optional[tuple]:
     return (found[0], found[1]) if found else None
 
 
-def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
+#: The reason a command line's reading carries the default class: the reading
+#: has segments and gives no class, so what the line does is unknown.
+COMMAND_WITHOUT_CLASS = "shell.without_class"
+
+
+def _raised_to_default(found: tuple) -> tuple:
+    """``found``, or the default class when ``found``'s tier is below it. A
+    class at or above the default tier keeps its own name."""
+    default = _default_detail()
+    if _TIER_ORDER.get(found[1], -1) < _TIER_ORDER.get(default[1], -1):
+        return default
+    return found
+
+
+def _default_detail() -> tuple:
+    default = _RULESET.get("default") or _FALLBACK_DEFAULT
+    return (default.get("impact_class", "unknown"), default.get("impact_tier", "medium"),
+            COMMAND_WITHOUT_CLASS)
+
+
+def _classify_segments(segments, alternative: bool = False,
+                       floor_applies: bool = True) -> Optional[tuple]:
     """``(impact_class, impact_tier, rule_id)`` for one reading of a line, its
     parsed ``segments``, or ``None``. With ``alternative``, the segments are a
     second reading of the line (``command_readings``): a class from it
     counts only when it is at least the class the call has with no command
-    class, as a class from comment text does."""
+    class, as a class from comment text does. With ``floor_applies`` False,
+    every class counts: ``None`` then means the reading gives no class."""
     best_clean: Optional[tuple] = None      # from non-degraded segments
     best_any: Optional[tuple] = None
     over = _over_cap_rule()
@@ -581,7 +603,7 @@ def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
         found = _classify_segment(seg)
         if found is None:
             continue
-        if (alternative or getattr(seg, "commented", False)) and \
+        if floor_applies and (alternative or getattr(seg, "commented", False)) and \
                 _TIER_ORDER.get(found[1], -1) < floor:
             continue
         best_any = _better(best_any, found)
@@ -598,7 +620,7 @@ def _classify_segments(segments, alternative: bool = False) -> Optional[tuple]:
            any(_segment_matches(and_, s) for s in segments):
             found = (combo.get("impact_class", "unknown"),
                      combo.get("impact_tier", "medium"), combo.get("id"))
-            if alternative and _TIER_ORDER.get(found[1], -1) < floor:
+            if floor_applies and alternative and _TIER_ORDER.get(found[1], -1) < floor:
                 continue
             best_any = _better(best_any, found)
             if any(not s.parse_degraded for s in segments):
@@ -633,13 +655,20 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
         if not readings[0][0]:
             return None
         # Every reading of the line: as the shell reads it, the whole text with
-        # `#` an ordinary character, and each with a `$'...'` word undecoded.
-        # An alternative reading adds a class only at or above the class the
-        # call has with no command class, so it can only raise one.
-        found = None
+        # `#` an ordinary character, each with a `$'...'` word undecoded and
+        # each with `$"..."` read as `"..."`. An alternative reading adds a
+        # class only at or above the class the call has with no command class,
+        # so it can only raise one. A reading that gives no class at all does
+        # not say what the line does: the line keeps the default class too.
+        every = isinstance(command, AlternativeLine)
+        found, without = None, False
         for segments, alternative in readings:
             if segments:
-                found = _better(found, _classify_segments(segments, alternative))
+                found = _better(found, _classify_segments(segments, alternative or every))
+                without = without or _classify_segments(
+                    segments, alternative or every, floor_applies=False) is None
+        if found is not None and without:
+            found = _raised_to_default(found)
         return found
     except Exception:
         # The reader raised: the line is not read, so it gets the strict class.
@@ -706,7 +735,9 @@ def classify_command_findings(command: str) -> list:
 
         # Each reading of the line (`command_readings`) is read on its own,
         # and its findings are added.
+        every = isinstance(command, AlternativeLine)
         for reading, alternative in readings:
+            alternative = alternative or every
             for seg in reading:
                 if _is_over_cap(seg, alternative):
                     _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
@@ -1281,30 +1312,60 @@ def _literal(line: str) -> str:
     return _SHELL_QUOTING.sub(r"\\\1", line)
 
 
+class AlternativeLine(str):
+    """A command line read as one more reading of a value: every reading of it
+    is an alternative reading (``command_readings``), so a segment whose only
+    reason is an unpaired quote is read word by word for its class, and never
+    makes the value one that could not be read."""
+
+    __slots__ = ()
+
+
+#: Items of a word list that are shell separators: each ends a command.
+_SEPARATOR_ITEMS = frozenset({";", "&&", "||", "|", "&"})
+
+
+def _separate_words(words: list) -> str:
+    """The words as separate words, each quoted for the shell (``shlex``), with
+    an item that is a separator (``_SEPARATOR_ITEMS``) left as a separator, so
+    it ends the command before it."""
+    out, run = [], []
+    for word in words:
+        if word in _SEPARATOR_ITEMS:
+            if run:
+                out.append(shlex.join(run))
+            out.append(word)
+            run = []
+        else:
+            run.append(word)
+    if run:
+        out.append(shlex.join(run))
+    return " ".join(out)
+
+
 def _list_lines(words: list) -> list:
     """The command lines a list of words is read as, in order, each once:
 
-    * the words as separate words, quoted for the shell (``shlex.join``);
+    * the words as separate words, quoted for the shell, an item that is a
+      separator ending the command before it (``_separate_words``);
     * the words joined with single spaces into one command line, its quotes and
       backslashes taken literally, so a separator inside an item, or an item
       that is a separator, separates commands;
-    * the same joined line read as the shell reads it, when its quotes pair
-      up, so `["r''m", "-r''f", "/"]` reads `rm -rf /`;
+    * the same joined line read as the shell reads it, so `["r''m", "-r''f",
+      "/"]` reads `rm -rf /`. When its quotes do not pair up it is an
+      ``AlternativeLine``;
     * each item holding whitespace, as a command line of its own, read both
       ways: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
 
     Every line is classed and the strictest wins. A quote that does not pair up
-    is read only as a character, so it is never an unbalanced quote by itself.
-    Parses nothing."""
+    is never an unbalanced quote by itself. Parses nothing."""
     joined = " ".join(words)
-    out = [shlex.join(words), _literal(joined)]
-    if _quotes_pair_up(joined):
-        out.append(joined)
+    out = [_separate_words(words), _literal(joined),
+           joined if _quotes_pair_up(joined) else AlternativeLine(joined)]
     for word in words:
         if len(word.split()) > 1:
             out.append(_literal(word))
-            if _quotes_pair_up(word):
-                out.append(word)
+            out.append(word if _quotes_pair_up(word) else AlternativeLine(word))
     return list(dict.fromkeys(out))
 
 
@@ -1337,18 +1398,39 @@ def _command_lines(key: str, value) -> list:
 
     A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
     string whose quotes do not pair up is read with its quotes taken literally,
-    so a command after the quote is still read; the imbalance alone gives no
-    finding and no note."""
+    so a command after the quote is still read, and as written, as an
+    ``AlternativeLine``; the imbalance alone gives no finding and no note."""
     if isinstance(value, str):
         if not value.strip():
             return []
         if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
-            return [_literal(value)]
+            return [_literal(value), AlternativeLine(value)]
         return [value]
     if isinstance(value, (list, tuple)) and value:
         words = _list_words(value)
         return _list_lines(words) if words else []
     return []
+
+
+def _command_classes(commands) -> list:
+    """``[(path, (class, tier, rule_id))]`` for the ``(path, line)`` pairs
+    ``_walk_commands`` gives, in order. The lines of one value are its
+    readings: when one of them gives no class while the others give a class
+    below the default tier, the value also carries the default class
+    (``COMMAND_WITHOUT_CLASS``)."""
+    out, by_path = [], {}
+    for path, command in commands:
+        by_path.setdefault(path, []).append(_classify_command_detail(command))
+    for path, found in by_path.items():
+        classed = [f for f in found if f is not None]
+        out.extend((path, f) for f in classed)
+        if classed and len(classed) < len(found):
+            best = None
+            for f in classed:
+                best = _better(best, f)
+            if _raised_to_default(best) is not best:
+                out.append((path, _default_detail()))
+    return out
 
 
 def _walk_commands(arguments, lines=None) -> tuple:
@@ -1534,10 +1616,8 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
     if isinstance(arguments, dict) and arguments:
         commands, complete = _walk_commands(arguments)
         best: Optional[tuple] = None
-        for _path, command in commands:
-            found = classify_command(command)
-            if found is not None:
-                best = _better(best, (found[0], found[1], None))
+        for _path, found in _command_classes(commands):
+            best = _better(best, (found[0], found[1], None))
         if best is not None:
             if not matched_by_tool_name:
                 impact_class, tier = best[0], best[1]
@@ -1668,10 +1748,8 @@ def classify_call_reading(
             out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_TOO_DEEP))
         elif isinstance(arguments, dict) and arguments:
             commands, complete = _walk_commands(arguments)
-            for path, command in commands:
-                found = _classify_command_detail(command)
-                if found is not None:
-                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            for path, found in _command_classes(commands):
+                out.append(ClassReading(found[0], found[1], path, str(found[2])))
             if not complete:
                 over = _over_cap_rule()
                 out.append(ClassReading(over.get("impact_class", "execute"),
