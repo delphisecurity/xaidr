@@ -65,8 +65,8 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   `tests/test_comment_reader_growth.py` asserts it at five sizes.
 - Every rule pattern that reads tool-argument text (the L1 input rules, the
   DLP patterns and the impact-class patterns) is timed on inputs built from its
-  own pieces, alone and after each of the first four literal words it holds, at
-  4,096, 16,384 and 65,536 characters, and each 4x step takes at most 10x the time
+  own pieces, alone and after each literal word it holds, at 4,096, 16,384 and
+  65,536 characters, and each 4x step takes at most 10x the time
   (`tests/test_rule_pattern_growth.py`). `LLM06_bulk_export`,
   `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
   `LLM01_delimiter_injection`, `SHELL_credential_file_redirect`, `DLP_jwt`,
