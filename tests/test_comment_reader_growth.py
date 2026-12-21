@@ -5,7 +5,10 @@ shape that holds no `#`, and times each reading of the comment line
 (`parse_command`; `whole_text_reading`, which reads every `#` as an ordinary
 character and a line whose quotes do not pair word by word; and each with a
 `$'...'` word undecoded, and with each `$"` read as `"`) against `parse_command` on the plain line, at five sizes,
-four doublings up to the 65,536-character bound. A reader linear in the line keeps
+four doublings up to the 65,536-character bound. A reading that takes `#` as an
+ordinary character sees the comment line's quotes pair across lines, so its plain
+line is the comment line with each `#` written as `x`: both lines then hold the
+same commands and reach the segment bound at the same length. A reader linear in the line keeps
 the ratio between the two flat as the line grows; a reader that rescans the
 rest of the line for each comment makes it grow with the line. The assertions
 are on ratios only, never on milliseconds, so a slow runner and a fast one give
@@ -51,6 +54,16 @@ READINGS = {
     "locale": lambda t: parse_command(locale_text(t)),
 }
 
+#: The readings that take every `#` as an ordinary character.
+WHOLE_TEXT = ("whole-text", "whole-text-undecoded")
+
+
+def _plain_line(family, reading):
+    comment, plain = FAMILIES[family]
+    if reading in WHOLE_TEXT:
+        return lambda n: comment(n).replace("#", "x")
+    return plain
+
 #: How far the comment line's cost may grow relative to the plain line's over
 #: the four doublings, and how far one doubling may raise the comment line's
 #: own cost. Linear is 1.0 and 2.0.
@@ -81,7 +94,7 @@ def _measure(comment, plain, read=parse_command):
 @pytest.mark.parametrize("reading", sorted(READINGS))
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_the_comment_reader_grows_linearly(family, reading):
-    comment, plain = FAMILIES[family]
+    comment, plain = FAMILIES[family][0], _plain_line(family, reading)
     read = READINGS[reading]
     # A noisy runner can spoil one measurement; a reader that grows faster than
     # the line spoils every one.

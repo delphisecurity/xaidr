@@ -144,6 +144,8 @@ _MAX_PAYLOAD_DEPTH = 4
 
 # Segment separators, longest-first so `||` and `&&` win over `|` and `&`.
 _SEPARATORS = ("&&", "||", ";;", "|&", ";", "|", "\n", "\r")
+#: The first characters of the separators, the lone `&` among them.
+_SEPARATOR_STARTS = frozenset(sep[0] for sep in _SEPARATORS) | {"&"}
 
 # --- Heredocs -----------------------------------------------------------------
 # `python - <<'PY' … PY` is the same act as `python -c '…'`: an interpreter
@@ -876,6 +878,20 @@ def _split_segments(text: str, comments: bool = True) -> List[tuple]:
             i += 1
             continue
         if quote:
+            if not capped_sep or seg_degraded == "segments":
+                # Up to the next character that can end the span or escape one
+                # is plain quoted text: it is taken in one slice.
+                if quote == "'" and not ansi_c:
+                    stop = text.find("'", i)
+                else:
+                    found = _QUOTE_STOPS[quote].search(text, i)
+                    stop = found.start() if found else -1
+                if stop < 0:
+                    stop = n
+                if stop > i:
+                    buf.append(text[i:stop])
+                    i = stop
+                    continue
             buf.append(ch)
             # A backslash escape inside double quotes consumes the next char,
             # and the same holds inside an ANSI-C span.
@@ -1009,6 +1025,10 @@ def _split_segments(text: str, comments: bool = True) -> List[tuple]:
     return segments
 
 
+#: Inside a double-quoted or an ANSI-C span, the characters that can close it or
+#: escape the next one.
+_QUOTE_STOPS = {'"': re.compile(r'["\\]'), "'": re.compile(r"['\\]")}
+
 #: The characters after which a `#` begins a comment.
 _COMMENT_SPACE = " \t\n"
 
@@ -1067,6 +1087,10 @@ def _is_ansi_c_open(text: str, i: int) -> bool:
 
 
 def _match_separator(text: str, i: int) -> str:
+    # Every separator starts with one of these characters, so any other
+    # character is answered with one lookup.
+    if i >= len(text) or text[i] not in _SEPARATOR_STARTS:
+        return ""
     for sep in _SEPARATORS:
         if text.startswith(sep, i):
             return sep
@@ -1252,6 +1276,11 @@ def _expand_ansi_c(text: str) -> str:
 
 
 _TOKEN_SPACE = " \t\r\n"
+#: A run of characters that each go into the word as written: outside quotes, any
+#: but a space, a quote and a backslash; inside quotes, any but the closing quote
+#: and, in a double-quoted run, the backslash.
+_WORD_RUN = re.compile(r"[^ \t\r\n'\"\\]+")
+_QUOTED_RUN = {"'": re.compile(r"[^']+"), '"': re.compile(r'[^"\\]+')}
 
 
 def _posix_split(s: str) -> List[str]:
@@ -1287,7 +1316,10 @@ def _posix_split(s: str) -> List[str]:
             elif c in "'\"":
                 state = c
             else:
-                buf.append(c)
+                # The run of ordinary characters this one starts, in one slice.
+                end = _WORD_RUN.match(s, i - 1).end()
+                buf.append(s[i - 1:end])
+                i = end
                 state = "a"
         elif state in "'\"":
             quoted = True
@@ -1298,7 +1330,10 @@ def _posix_split(s: str) -> List[str]:
             elif c == "\\" and state == '"':
                 esc_state, state = state, "\\"
             else:
-                buf.append(c)
+                # The quoted run up to the next closing quote or escape.
+                end = _QUOTED_RUN[state].match(s, i - 1).end()
+                buf.append(s[i - 1:end])
+                i = end
         elif state == "\\":
             if not c:
                 raise ValueError("No escaped character")
@@ -1319,7 +1354,9 @@ def _posix_split(s: str) -> List[str]:
             elif c == "\\":
                 esc_state, state = "a", "\\"
             else:
-                buf.append(c)
+                end = _WORD_RUN.match(s, i - 1).end()
+                buf.append(s[i - 1:end])
+                i = end
     if buf or quoted:
         out.append("".join(buf))
     return out
