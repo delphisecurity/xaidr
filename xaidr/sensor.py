@@ -52,6 +52,7 @@ from .authz.classifier import (
     ARGUMENTS_NOT_READ as _ARGUMENTS_NOT_READ,
     COMMANDS_NOT_READ_WHOLE as _COMMANDS_NOT_READ_WHOLE,
     commands_read_whole as _commands_read_whole,
+    read_as as _read_as,
     ARGUMENTS_TOO_DEEP as _ARGUMENTS_TOO_DEEP,
     NOT_READ as _NOT_READ,
     read_arguments as _read_arguments,
@@ -81,6 +82,7 @@ from .value_origin._designations import source_matches as _vo_source_matches
 from .reporters import Reporter, safe_fault
 from .scanner.a2a_structural import A2AStructuralValidator, A2AIdTracker
 from .scanner.command_parse import reading_lines as _reading_lines
+from .scanner.canonicalize import UNRESOLVED_VARIABLE_RULES as _UNRESOLVED_VARIABLE_RULES
 from .scanner.canonicalize import canonicalize as _canonicalize
 from .scanner.privilege_action import scan_privileged_action as _privilege_findings
 from .scanner.resource_bound import scan_resource_bounds as _resource_findings
@@ -3086,7 +3088,8 @@ class DelphiSensor:
             # through the same normalizer and windows. Additive and deduped by
             # rule, so the stricter reading wins.
             _seen_rules = {t.rule for t in danger}
-            for _line in _list_command_lines(arguments or {}):
+            _list_lines = _list_command_lines(arguments or {})
+            for _line in _list_lines:
                 _line = f"{tool_name} {_line}"
                 for _view in dict.fromkeys(
                         (self._arg_normalizer().normalize(_line), _line)):
@@ -3116,13 +3119,20 @@ class DelphiSensor:
             # over prose would strip the quotes that mark a command as quoted.
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
+            # The command lines the content rules have read by now, as written.
+            # A string under a nested key is in the text above only as the
+            # printed form of its container, so its own line is read below.
+            _lines_read = set(_list_lines)
+            _lines_read.update(v for v in (arguments or {}).values() if isinstance(v, str))
             for shell_command in _extract_shell_commands(arguments or {}):
                 # The text of every reading the classifier makes of the line
                 # (`reading_lines`): each spelled word written plain in its
                 # place, and the canonical reconstruction.
                 # The line in its place is read after the tool name, as the
                 # argument text is.
-                for rebuilt in self._reading_texts(tool_name, shell_command, shell_command):
+                for rebuilt in self._reading_texts(
+                        tool_name, shell_command,
+                        shell_command if shell_command in _lines_read else ""):
                     if rebuilt:
                         rebuilt = self._arg_normalizer().normalize(rebuilt)
                         danger.extend(
@@ -3168,7 +3178,7 @@ class DelphiSensor:
                             if t.category in _TOOL_ARG_KEEP_CATEGORIES
                             and t.rule not in {x.rule for x in danger}
                         )
-                    for f in _command_findings(canonical.text):
+                    for f in _command_findings(_read_as(shell_command, canonical.text)):
                         if f["rule"] in {x.rule for x in danger}:
                             continue
                         danger.append(_StructuralThreat(
@@ -3179,8 +3189,14 @@ class DelphiSensor:
                 # verb/target, in-line IFS reassignment → flag). Block-tier
                 # findings carry an enforcing category; flag-tier carry
                 # `shell_unresolved`, which never blocks on its own.
+                # A line built from a list, such as one item on its own, starts
+                # with a word that can be an argument: an unresolved variable
+                # there is reported from the value's own line only.
                 for f in canonical.findings:
                     if f["rule"] in {x.rule for x in danger}:
+                        continue
+                    if (f["rule"] in _UNRESOLVED_VARIABLE_RULES
+                            and not getattr(shell_command, "written", True)):
                         continue
                     danger.append(_StructuralThreat(
                         rule=f["rule"], category=f["category"], score=f["score"]

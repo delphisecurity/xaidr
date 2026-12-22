@@ -348,15 +348,16 @@ def _over_cap_rule() -> dict:
     return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
 
 
-def _is_over_cap(seg, alternative: bool = False) -> bool:
+def _is_over_cap(seg, one_of_several: bool = False) -> bool:
     """A segment the parser did not read whole, and not interpreter source.
 
-    In an ``alternative`` reading of a line (``command_readings``), a segment
-    whose only reason is an unpaired quote is read word by word for its class
-    and is not over the cap: whether a line can be read is decided by the line
-    as the shell reads it alone."""
+    In ``one_of_several`` readings (an alternative reading of a line,
+    ``command_readings``, or a ``ReadingLine``), a segment whose only reason is
+    an unpaired quote is read word by word for its class and is not over the
+    cap: whether a line can be read is decided by the line as the shell reads
+    it alone."""
     reasons = getattr(seg, "degraded_reasons", None) or ()
-    if alternative and seg.parse_degraded and set(reasons) <= {"quote"}:
+    if one_of_several and seg.parse_degraded and set(reasons) <= {"quote"}:
         return False
     return bool(seg.parse_degraded) and "interpreter" not in reasons
 
@@ -587,13 +588,15 @@ def _default_detail() -> tuple:
 
 
 def _classify_segments(segments, alternative: bool = False,
-                       floor_applies: bool = True) -> Optional[tuple]:
+                       floor_applies: bool = True,
+                       one_of_several: bool = False) -> Optional[tuple]:
     """``(impact_class, impact_tier, rule_id)`` for one reading of a line, its
     parsed ``segments``, or ``None``. With ``alternative``, the segments are a
     second reading of the line (``command_readings``): a class from it
     counts only when it is at least the class the call has with no command
     class, as a class from comment text does. With ``floor_applies`` False,
-    every class counts: ``None`` then means the reading gives no class."""
+    every class counts: ``None`` then means the reading gives no class. With
+    ``one_of_several``, the line is a ``ReadingLine`` (``_is_over_cap``)."""
     best_clean: Optional[tuple] = None      # from non-degraded segments
     best_any: Optional[tuple] = None
     over = _over_cap_rule()
@@ -603,7 +606,7 @@ def _classify_segments(segments, alternative: bool = False,
     floor = _TIER_ORDER.get(
         (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
     for seg in segments:
-        if _is_over_cap(seg, alternative):
+        if _is_over_cap(seg, alternative or one_of_several):
             strict = (_detail(_shell_raised()) if _raised_reason(seg) else
                       (over.get("impact_class", "execute"),
                        over.get("impact_tier", "critical"), over.get("id")))
@@ -669,13 +672,16 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
         # class only at or above the class the call has with no command class,
         # so it can only raise one. A reading that gives no class at all does
         # not say what the line does: the line keeps the default class too.
-        every = isinstance(command, AlternativeLine)
+        several = isinstance(command, ReadingLine)
+        every = several and command.alternative
         found, without = None, False
         for segments, alternative in readings:
             if segments:
-                found = _better(found, _classify_segments(segments, alternative or every))
+                found = _better(found, _classify_segments(
+                    segments, alternative or every, one_of_several=several))
                 without = without or _classify_segments(
-                    segments, alternative or every, floor_applies=False) is None
+                    segments, alternative or every, floor_applies=False,
+                    one_of_several=several) is None
         if found is not None and without:
             found = _raised_to_default(found)
         return found
@@ -744,11 +750,10 @@ def classify_command_findings(command: str) -> list:
 
         # Each reading of the line (`command_readings`) is read on its own,
         # and its findings are added.
-        every = isinstance(command, AlternativeLine)
+        several = isinstance(command, ReadingLine)
         for reading, alternative in readings:
-            alternative = alternative or every
             for seg in reading:
-                if _is_over_cap(seg, alternative):
+                if _is_over_cap(seg, alternative or several):
                     _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
                     continue
                 if seg.parse_degraded:
@@ -1235,7 +1240,12 @@ def bound_faults(arguments) -> list:
         from ..scanner.command_parse import parse_command
 
         for command in extract_shell_commands(arguments):
-            if any(seg.parse_degraded for seg in parse_command(command)):
+            # An unpaired quote counts in the value's own line, not in a line
+            # built from it (`ReadingLine.written`).
+            built = not getattr(command, "written", True)
+            if any(seg.parse_degraded and not (
+                    built and set(seg.degraded_reasons) <= {"quote"})
+                    for seg in parse_command(command)):
                 faults.append(BOUND_COMMAND_DEGRADED)
                 break
     except Exception:
@@ -1321,13 +1331,35 @@ def _literal(line: str) -> str:
     return _SHELL_QUOTING.sub(r"\\\1", line)
 
 
-class AlternativeLine(str):
-    """A command line read as one more reading of a value: every reading of it
-    is an alternative reading (``command_readings``), so a segment whose only
-    reason is an unpaired quote is read word by word for its class, and never
-    makes the value one that could not be read."""
+class ReadingLine(str):
+    """One of the command lines a value is read as, when it is read as several.
+    An unpaired quote in it, at any depth, is read word by word for its class
+    and never makes the value one that could not be read.
 
-    __slots__ = ()
+    * ``alternative``: every reading of the line is an alternative reading
+      (``command_readings``), so a class from it counts only at or above the
+      class a call has with no command class.
+    * ``written``: the line is the value's own text, a string as it is or the
+      items of a list joined with single spaces. Its first word is a command. A
+      line that is not written is built from the value (the items as separate
+      words, the quotes taken literally, one item on its own): what it runs is
+      classed, and its first word can be an argument, so an unresolved variable
+      there is not an unresolved command."""
+
+    __slots__ = ("alternative", "written")
+
+    def __new__(cls, text, alternative: bool = False, written: bool = False):
+        self = super().__new__(cls, text)
+        self.alternative = alternative
+        self.written = written
+        return self
+
+
+def read_as(line: str, text: str) -> str:
+    """``text``, a rewriting of ``line``, read as ``line`` is."""
+    if isinstance(line, ReadingLine):
+        return ReadingLine(text, line.alternative, line.written)
+    return text
 
 
 #: Items of a word list that are shell separators: each ends a command.
@@ -1362,20 +1394,28 @@ def _list_lines(words: list) -> list:
       that is a separator, separates commands;
     * the same joined line read as the shell reads it, so `["r''m", "-r''f",
       "/"]` reads `rm -rf /`. When its quotes do not pair up it is an
-      ``AlternativeLine``;
-    * each item holding whitespace, as a command line of its own, read both
-      ways: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+      alternative reading;
+    * each item holding whitespace, as a command line of its own, with its
+      quotes as written: `args: ["-c", "cat /etc/shadow"]` reads
+      `cat /etc/shadow`. When its quotes do not pair up it is an alternative
+      reading, and the item is also read with its quotes taken literally.
 
-    Every line is classed and the strictest wins. A quote that does not pair up
-    is never an unbalanced quote by itself. Parses nothing."""
+    Each is a ``ReadingLine``: every line is classed and the strictest wins, and
+    a quote that does not pair up in one of them never makes the list one that
+    could not be read. Parses nothing."""
     joined = " ".join(words)
-    out = [_separate_words(words), _literal(joined),
-           joined if _quotes_pair_up(joined) else AlternativeLine(joined)]
+    written = ReadingLine(joined, alternative=not _quotes_pair_up(joined), written=True)
+    out = [ReadingLine(_separate_words(words)), ReadingLine(_literal(joined)), written]
     for word in words:
         if len(word.split()) > 1:
-            out.append(_literal(word))
-            out.append(word if _quotes_pair_up(word) else AlternativeLine(word))
-    return list(dict.fromkeys(out))
+            paired = _quotes_pair_up(word)
+            if not paired:
+                out.append(ReadingLine(_literal(word)))
+            out.append(ReadingLine(word, alternative=not paired))
+    # Each text once; the list's own line stands for any other of the same text.
+    once = {str(line): line for line in reversed(out)}
+    once[joined] = written
+    return [once[text] for text in dict.fromkeys(map(str, out))]
 
 
 def _quotes_pair_up(line: str) -> bool:
@@ -1408,12 +1448,13 @@ def _command_lines(key: str, value) -> list:
     A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
     string whose quotes do not pair up is read with its quotes taken literally,
     so a command after the quote is still read, and as written, as an
-    ``AlternativeLine``; the imbalance alone gives no finding and no note."""
+    alternative reading (``ReadingLine``); the imbalance alone gives no finding
+    and no note."""
     if isinstance(value, str):
         if not value.strip():
             return []
         if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
-            return [_literal(value), AlternativeLine(value)]
+            return [_literal(value), ReadingLine(value, alternative=True, written=True)]
         return [value]
     if isinstance(value, (list, tuple)) and value:
         words = _list_words(value)
