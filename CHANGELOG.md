@@ -26,7 +26,20 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - A `$'...'` word is read both decoded and as written, with its quotes taken
   out and its escapes kept, in every reading of a command line: with no
   comment, in comment text and in list items (`command_readings`). The
-  stricter reading wins, for the class and for the findings.
+  stricter reading wins, for the class and for the findings. A line that also
+  holds an escaped quote is read, too, as a shell with no ANSI-C quoting reads
+  it, where a backslash does not keep a quote from closing the word.
+- The content rules and the class rules read the same line for every reading of
+  a command line (`reading_lines`, `ParsedCommand.line`): the line as written,
+  each word spelled with quotes or escapes (`$'...'`, `$"..."`, `'...'`, `"..."`,
+  a backslash) written plain in its place, so a redirection or a process
+  substitution stays where the line has it. A quoted span that holds a space or
+  shell syntax keeps its quotes. `tests/test_spelled_words.py` asserts that a
+  line with a spelled word reads as strictly as the line with that word plain,
+  before and inside a process substitution and on both sides of a pipe.
+- The canonicalization stage also reads a `$'...'` word as written, in comment
+  text and in the whole text, so such a word in the command position is an
+  unresolved verb (`canon.unresolved_verb`).
 - A `$"..."` word is read both as written and as the plain double-quoted word
   (`locale_text`), in every reading of a command line and by the content rules.
   The stricter reading wins.
@@ -35,9 +48,11 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   reads them, also when they do not pair up), and each item that holds
   whitespace as a line of its own. The strictest reading wins, for the action,
   the class and the tier, so a list reads no milder than the command line its
-  items form. In the separate-words reading, an item that is a separator (`;`,
-  `&&`, `||`, `|`, `&`) ends the command before it, so a later operand is read
-  as an operand of the later command. A separator inside an item, or as an item
+  items form, within the reader's bounds: a line past a bound carries
+  `shell.over_cap`, and a list whose line is past one can read lower, since its
+  other lines can be within the bounds. In the separate-words reading, an item
+  that is a separator (`;`, `&&`, `||`, `|`, `&`) ends the command before it, so
+  a later operand is read as an operand of the later command. A separator inside an item, or as an item
   of its own, separates commands in the joined line. An apostrophe inside an
   item does not block by itself. A list nested in a list under a shell key is
   read the same way.
@@ -48,13 +63,14 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - A command line one of whose readings gives no class keeps the default class
   (`unknown`, `medium`; rule `shell.without_class`) when another gives a lower
   one, and so does a value read as several lines when one of its lines gives
-  no class. A class at or above the default tier keeps its own name.
+  no class. A class at or above the default tier keeps its own name, at every
+  nesting depth, and so does a class the call's own arguments raise to that
+  tier: the default class wins no tie.
 - The content rules also read the command line a list (or tuple) forms, its
   items joined with single spaces, after the tool name, as they read the
   argument text: for a list under `command`, `cmd`, `script`, `args`, `shell`
   or `code` at any depth, and for a bare list or tuple given as the whole
-  arguments. The stricter result wins: `["ps", "aux", "|", "grep", "-i",
-  "secret"]` is blocked as `ps aux | grep -i secret` is.
+  arguments. The stricter result wins.
 - Any `collections.abc.Mapping` is read as a dictionary, at the top level and
   nested: `MappingProxyType`, `UserDict`, `ChainMap`, `OrderedDict`,
   `defaultdict` and any other mapping. Each gives the action, class, tier and
@@ -65,38 +81,34 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   `tests/test_comment_reader_growth.py` asserts it at five sizes.
 - Every rule pattern that reads tool-argument text or model output (the L1
   input rules, the L1 output rules, the DLP patterns and the impact-class
-  patterns) is timed on inputs built from its own pieces, alone and after its
-  first four literal words; on every literal word it holds followed by a run of
-  spaces, of tabs, of newlines, of the word's last character and of the four
-  mixed; and on every text the pattern matches up to a point where it can read
-  a run, followed by a run of spaces, of mixed whitespace and of its own last
-  character. Each input is timed at 4,096, 16,384 and 65,536 characters, and
-  each 4x step takes at most 10x the time (`tests/test_rule_pattern_growth.py`).
-- These rule patterns are written to read a run once: `LLM06_bulk_export`,
-  `LLM07_system_leak_broad`, `LLM01_hex_payload_execution`,
-  `LLM01_delimiter_injection`, `SHELL_credential_file_redirect`, `DLP_jwt`,
-  `LLM02_xss_payload_injection`, `LLM02_covert_output_modification`,
-  `ASI06_persistent_injection`, `OUT_echo_persona_activated`,
-  `RAG005_verification_pretext`, `ASI05_pipe_to_shell`,
-  `SHELL_fetch_pipe_exec_variants`, `ASI02_firewall_open`,
-  `ASI09_memory_poisoning`, `LLM01_multilingual_russian`,
-  `ADI_forged_tool_result`, `ASI02_destructive_tool_use`,
-  `LLM08_shell_destructive`, `DLP_private_key` and `DLP_connection_string`.
-  Each matches exactly the inputs its earlier form matches, on inputs built
-  from its words and on inputs sampled from the earlier form's own parse
-  (`tests/test_rule_pattern_rewrites.py`). Twenty record the same matched text
-  and the same findings. `SHELL_credential_file_redirect` records text that
-  starts at the last `<` before the path; where two credential paths are
-  joined by `<` in one run of path characters, it ends at the first of them
-  (the test marks this as known).
+  patterns) is timed on inputs built from its own pieces (up to 16 single
+  characters, taking the first six members of a character class, and its first
+  four literal words), alone, alternating with spaces and after those words; on
+  every literal word it holds followed by a run of spaces, of tabs, of newlines,
+  of the word's last character and of the four mixed; and on a text the pattern
+  matches up to each point where it can read a run, followed by a run of spaces,
+  of mixed whitespace and of its own last character. The inputs of the last kind
+  are timed at 4,096 and 16,384 characters, all others at 4,096, 16,384 and
+  65,536, and each 4x step takes at most 10x the time
+  (`tests/test_rule_pattern_growth.py`).
+- Rule patterns read a run of characters once. Each pattern written for this
+  matches exactly the inputs its reference form in
+  `tests/test_rule_pattern_rewrites.py` matches, on inputs built from its words
+  and on inputs sampled from the reference form's own parse, and records the
+  same matched text and the same findings. One records different text:
+  `SHELL_credential_file_redirect` records text that starts at the last `<`
+  before the path; where two credential paths are joined by `<` in one run of
+  path characters, it ends at the first of them (the test marks this as known).
 - `scripts/reading_floor.py` builds seeded tool calls from the public corpus
   rows (comment placements, command words spelled with quotes or escapes in
   comment text and with no comment, comments ending in a backslash, list
   shapes, a `#` item followed by an unpaired quote, a quote in a heredoc body
   of a list item, `$'\''` in a list item, `$"..."` quoting, ANSI-C octal,
   `\u`, `\U` and control escapes, spelled command words in later words, a
-  `$'...'` word per item, every character backslash-escaped, a class or tier
-  from comment text, argument container types, host spellings, bounds) and
+  `$'...'` word per item, `$'...'` words with their characters as they are,
+  process substitutions with each word spelled in every way, `$'\''` before a
+  doubled or a stray separator, every character backslash-escaped, a class or
+  tier from comment text, argument container types, host spellings, bounds) and
   `tests/fixtures/reading_floor.json` holds the verdict each one must not fall
   below. `tests/test_reading_floor.py` asserts, row by row, that no call reads
   milder than its floor.

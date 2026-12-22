@@ -5,16 +5,20 @@ The patterns: the L1 input rules and the DLP patterns, which the tool-call scan
 runs over the argument text, the L1 output rules, which the output scan runs
 over model output, and the impact-class patterns, which the classifier runs
 over each command line. Each is timed on inputs built for it from its own
-pieces: a run of each character, class member and literal it holds, the run
-after each of its first four literal words, and the run alternating with spaces.
+pieces: the first 16, in sorted order, of its single characters, escaped
+characters and character-class members (the first six members of each class, and
+one to three characters for `\\s`, `\\d`, `\\w` and their opposites), and its
+first four literal words. Each piece is timed as a run, as a run after each of
+those four words, and as a run alternating with spaces.
 Every literal word it holds also leads a run of spaces, of tabs, of newlines, of
 the word's own last character, and of the four mixed, so a word deep in an
-alternation is a lead as much as the first. And every text the pattern matches up
-to a point where it can read a run (before each repeat, and at the end of each
-alternative) leads a run of spaces, of mixed whitespace and of its own last
+alternation is a lead as much as the first. And, for each point where the pattern
+can read a run (before each repeat, and at the end of each alternative), one text
+it matches up to that point (each earlier alternation at its first choice, each
+earlier repeat at its least count) leads a run of spaces, of mixed whitespace and of its own last
 character, so a lead that is a phrase, a punctuated prefix or a word in another
-script is reached too. Each input is timed at 4,096, 16,384 and 65,536
-characters (a parsed lead at the first two); each 4x step may take at most 10x
+script is reached too. These parsed leads are timed at 4,096 and 16,384
+characters, every other input at 4,096, 16,384 and 65,536; each 4x step may take at most 10x
 the CPU time. A pattern whose cost grows with the square of the input takes 16x.
 Best of three, and a step over the bound is timed again up to three times, so a
 descheduled sample does not fail it.
@@ -77,8 +81,9 @@ _TOKEN = re.compile(r"\\[sSdDwWbB]|\[(?:\\.|[^\]])*\]|\\.|[A-Za-z]{2,}|.", re.S)
 
 
 def _units(src: str) -> list:
-    """The pieces a pattern is built from: each character class as a member of
-    it, each escaped or literal character, and each literal word."""
+    """The pieces a pattern is built from: up to six members of each character
+    class, each escaped or literal character (the first 16 pieces in sorted
+    order), and its first four literal words; then every literal word."""
     pieces, words = set(), []
     for tok in _TOKEN.findall(src):
         if tok == "\\s":
