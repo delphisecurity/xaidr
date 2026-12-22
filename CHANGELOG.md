@@ -29,14 +29,18 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   stricter reading wins, for the class and for the findings. A line that also
   holds an escaped quote is read, too, as a shell with no ANSI-C quoting reads
   it, where a backslash does not keep a quote from closing the word.
-- The content rules and the class rules read the same line for every reading of
-  a command line (`reading_lines`, `ParsedCommand.line`): the line as written,
-  each word spelled with quotes or escapes (`$'...'`, `$"..."`, `'...'`, `"..."`,
-  a backslash) written plain in its place, so a redirection or a process
-  substitution stays where the line has it. A quoted span that holds a space or
-  shell syntax keeps its quotes. `tests/test_spelled_words.py` asserts that a
-  line with a spelled word reads as strictly as the line with that word plain,
-  before and inside a process substitution and on both sides of a pipe.
+- The content rules read a command line as written, at any nesting depth, and
+  the line of each reading the class rules make of it (`reading_lines`,
+  `ParsedCommand.line`): each word spelled with quotes or escapes (`$'...'`,
+  `$"..."`, `'...'`, `"..."`, a backslash before a character other than a
+  newline) written plain in its place, so a redirection or a process
+  substitution stays where the line has it. A quoted span that holds a space
+  or shell syntax keeps its quotes, and a backslash before a newline inside a
+  word stays as written. `tests/test_list_item_lines.py` asserts that a line
+  under a nested key reads as strictly as the same line under a top-level key,
+  and `tests/test_spelled_words.py` asserts that a line with a spelled word
+  reads as strictly as the line with that word plain, before and inside a
+  process substitution and on both sides of a pipe.
 - The canonicalization stage also reads a `$'...'` word as written, in comment
   text and in the whole text, so such a word in the command position is an
   unresolved verb (`canon.unresolved_verb`).
@@ -46,16 +50,21 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - An argument list under a shell key is read as its words, as one command line
   joined with single spaces (with its quotes read literally, and as the shell
   reads them, also when they do not pair up), and each item that holds
-  whitespace as a line of its own. The strictest reading wins, for the action,
-  the class and the tier, so a list reads no milder than the command line its
-  items form, within the reader's bounds: a line past a bound carries
-  `shell.over_cap`, and a list whose line is past one can read lower, since its
-  other lines can be within the bounds. In the separate-words reading, an item
-  that is a separator (`;`, `&&`, `||`, `|`, `&`) ends the command before it, so
-  a later operand is read as an operand of the later command. A separator inside an item, or as an item
-  of its own, separates commands in the joined line. An apostrophe inside an
-  item does not block by itself. A list nested in a list under a shell key is
-  read the same way.
+  whitespace as a line of its own, with its quotes as written. The strictest
+  reading wins, for the action, the class and the tier, so a list reads no
+  milder than the command line its items form when that line's quotes pair up,
+  within the reader's bounds: a line past a bound carries `shell.over_cap`,
+  and a list whose line is past one can read lower, since its other lines can
+  be within the bounds. In the separate-words reading, an item that is a
+  separator (`;`, `&&`, `||`, `|`, `&`) ends the command before it, so a later
+  operand is read as an operand of the later command. A separator inside an
+  item, or as an item of its own, separates commands in the joined line. A
+  quote that does not pair up in one of a list's lines gives that line's class
+  and is no finding by itself, so `["sh -c 'make docs'"]` and an item with an
+  apostrophe are allowed. An unresolved variable is a finding where it is the
+  command of the joined line, and not where it starts an argument (`["echo",
+  "$HOME is home"]`). A list nested in a list under a shell key is read the
+  same way.
 - A string under `args` or `code` whose quotes do not pair up is read with its
   quotes taken literally and as written, with every reading of it (comment
   text included); the strictest wins, for the class and the tier as for the
@@ -106,12 +115,19 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   of a list item, `$'\''` in a list item, `$"..."` quoting, ANSI-C octal,
   `\u`, `\U` and control escapes, spelled command words in later words, a
   `$'...'` word per item, `$'...'` words with their characters as they are,
-  process substitutions with each word spelled in every way, `$'\''` before a
-  doubled or a stray separator, every character backslash-escaped, a class or
-  tier from comment text, argument container types, host spellings, bounds) and
+  process substitutions with each word spelled in every way, here-strings and
+  `>( ... )` with a spelled word, a heredoc written to a spelled path, a
+  backslash and a newline inside a word, `$'\''` before a doubled or a stray
+  separator, every character backslash-escaped, a class or tier from comment
+  text, argument container types, host spellings, bounds) and
   `tests/fixtures/reading_floor.json` holds the verdict each one must not fall
   below. `tests/test_reading_floor.py` asserts, row by row, that no call reads
   milder than its floor.
+- `benign_toolcalls/everyday_shell_forms.jsonl` holds 52 everyday shell calls:
+  lists with a whole command as one item, lists with an argument that starts
+  with a variable, and lines with a process substitution, a here-string or a
+  heredoc. `tests/test_benign_everyday_shell_forms.py` asserts each is allowed
+  with no finding.
 
 ## 1.22.0
 
