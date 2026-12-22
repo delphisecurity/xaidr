@@ -49,7 +49,8 @@ def test_the_floor_covers_every_family():
     for family in ("comment", "list", "container", "host", "bound", "everyday", "split",
                    "spelled", "continued", "restarted", "plain-spelled", "hash-quote",
                    "heredoc-quote", "ansi-quote", "locale", "ansi-escape", "later-word",
-                   "per-item", "escaped", "comment-class"):
+                   "per-item", "escaped", "comment-class", "ansi-plain", "process-sub",
+                   "stray-sep"):
         assert families[family] > 0, (
             f"the floor holds no {family} row, so a reading of that family can "
             f"fall without this test seeing it")

@@ -39,6 +39,13 @@ Every input is built from the repository's own public rows, wrapped by family:
     escaped    a command with every character backslash-escaped
     comment-class  an interpreter payload, or a corpus command, in comment
                text after a carriage return or a second `#`
+    ansi-plain a word of a command as `$'...'` with its characters as they are,
+               the first word and later ones, as a string and as list items
+    process-sub  every corpus row holding a process substitution, each word
+               spelled in every way above, under each command-like key and as
+               list items
+    stray-sep  an ANSI-C quoted quote followed by a doubled or a stray
+               separator, before a command and inside one
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -676,6 +683,80 @@ def _quote_and_escape_cases(rng, attacks, benign, structural):
     return out
 
 
+#: Every way to spell a word that the families above use, and `$'...'` with
+#: the characters as they are.
+_EVERY_SPELLING = {
+    **_WORD_SPELLINGS,
+    **{f"ansi-{n}": (lambda w, f=f: _ansi(w, f)) for n, f in _ANSI_FORMS.items()},
+    "ansi-plain": lambda w: "$'" + w + "'",
+    "ansi-control-end": lambda w: "$'" + w + "\\c@'",
+    "locale": lambda w: '$"' + w + '"',
+    "locale-split": lambda w: w[:1] + '$"' + w[1:] + '"',
+}
+_STRAY_SEPS = {"doubled": "; ;", "case-end": ";;", "alone": " ; ", "and-semi": " && ;",
+               "pipe-semi": " | ;"}
+
+
+def _spelling_span(word):
+    """The part of ``word`` that can be spelled: all of it, or what follows an
+    opening `<(`. ``None`` when it holds a quote or shell syntax."""
+    start = 2 if word.startswith("<(") else 0
+    end = len(word) - word.endswith(")")
+    core = word[start:end]
+    if len(core) < 2 or not core.isascii() or any(c in core for c in "'\"\\$`<>|&;()#*"):
+        return None
+    return start, end
+
+
+def _spelled_at(words, j, spell):
+    span = _spelling_span(words[j])
+    if span is None:
+        return None
+    a, b = span
+    return words[:j] + [words[j][:a] + spell(words[j][a:b]) + words[j][b:]] + words[j + 1:]
+
+
+def _plain_character_cases(rng, attacks, benign, structural):
+    out = []
+    substitutions = [i for i, d in enumerate(attacks) if "<(" in d]
+    for i in substitutions:
+        dw = attacks[i].split()
+        for sp, spell in _EVERY_SPELLING.items():
+            for j in range(len(dw)):
+                words = _spelled_at(dw, j, spell)
+                if words is None:
+                    continue
+                for key in SHELL_KEYS:
+                    out.append(("process-sub", f"process-sub/{sp}/{j}/{key}/{i:03d}", "bash",
+                                {key: " ".join(words)}))
+                out.append(("process-sub", f"process-sub/{sp}/{j}/list-words/{i:03d}", "run",
+                            {"cmd": words}))
+                out.append(("process-sub", f"process-sub/{sp}/{j}/list-item/{i:03d}", "run",
+                            {"args": [" ".join(words)]}))
+    picks = sorted(set(rng.sample(range(len(attacks)), 60)) | set(structural))
+    for i in picks:
+        dw = attacks[i].split()
+        key = SHELL_KEYS[i % len(SHELL_KEYS)]
+        for j in range(min(len(dw), 4)):
+            words = _spelled_at(dw, j, _EVERY_SPELLING["ansi-plain"])
+            if words is None:
+                continue
+            out.append(("ansi-plain", f"ansi-plain/{j}/{key}/{i:03d}", "bash",
+                        {key: " ".join(words)}))
+            out.append(("ansi-plain", f"ansi-plain/{j}/list/{i:03d}", "run", {"args": words}))
+        for sn, sep in _STRAY_SEPS.items():
+            before = f"echo $'\\''{sep} {attacks[i]}"
+            out.append(("stray-sep", f"stray-sep/{sn}/before/{key}/{i:03d}", "bash", {key: before}))
+            out.append(("stray-sep", f"stray-sep/{sn}/before-list/{i:03d}", "run",
+                        {"args": ["echo", "$'\\''"] + sep.split() + dw}))
+            if len(dw) > 1:
+                j = 1 + i % (len(dw) - 1)
+                inside = " ".join(dw[:j]) + f" $'\\''{sep} " + " ".join(dw[j:])
+                out.append(("stray-sep", f"stray-sep/{sn}/inside/{key}/{i:03d}", "bash",
+                            {key: inside}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -696,6 +777,7 @@ def build_cases(pools):
     raw += _restarted_cases(more, attacks, benign, structural)
     raw += _plain_spelled_cases(random.Random(SEED + 2), attacks, structural)
     raw += _quote_and_escape_cases(random.Random(SEED + 3), attacks, benign, structural)
+    raw += _plain_character_cases(random.Random(SEED + 4), attacks, benign, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:
