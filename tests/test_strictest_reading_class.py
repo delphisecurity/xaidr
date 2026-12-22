@@ -65,3 +65,43 @@ def test_a_comment_lead_keeps_the_class_and_tier_of_the_command_after_it(sensor)
         f"{len(lower)} of {checked} blocked calls with a comment lead are classed below "
         f"the command after the lead: the class and tier come from a milder reading "
         f"than the one that blocks the call.\n{shown}")
+
+
+#: The corpus rows whose own class is a named one at the default tier.
+_AT_DEFAULT_TIER = [c for c in _COMMANDS if classify("run", {"command": c})[1] == "medium"
+                    and classify("run", {"command": c})[0] != "unknown"]
+
+
+@pytest.mark.parametrize("sibling_first", [False, True], ids=["after", "before"])
+@pytest.mark.parametrize("wrap", [
+    lambda key, value: {key: value},
+    lambda key, value: {key: [value]},
+    lambda key, value: {"job": {key: value}},
+    lambda key, value: {"steps": [{"job": {key: value}}]},
+], ids=["top", "deeper-list", "nested", "in-list"])
+def test_a_named_class_at_the_default_tier_keeps_its_name(wrap, sibling_first):
+    """The default class of one line of a value never takes the name of a class
+    at the same tier from another line, at any depth."""
+    checked = 0
+    for command in _AT_DEFAULT_TIER:
+        for item in ([command, "'"], [command]):
+            for key in SHELL_ARG_KEYS:
+                alone = classify("run", {key: item})
+                if alone[1] != "medium" or alone[0] == "unknown":
+                    continue
+                checked += 1
+                value = [["cat README.md"], item]
+                got = classify("run", wrap(key, value[::-1] if sibling_first else value))
+                assert got == alone, (
+                    f"{key}: {value!r} reads {got} and {item!r} alone {alone}: a policy "
+                    f"written for `{alone[0]}` does not see the call")
+    assert checked > 50, checked
+
+
+def test_a_class_raised_to_the_default_tier_keeps_its_name():
+    """An address among the words, or an argument that raises the tier, gives a
+    named class at the default tier: it wins over the default class."""
+    words = ["cat", "README.md", "||", "\"ls'", "10.0.0.1"]
+    for args in ({"cmd": words}, {"cmd": words[:-1], "path": "README.md"}):
+        assert classify("run", args) == ("read", "medium"), args
+    assert classify("run", {"cmd": words[:-1]}) == ("unknown", "medium")

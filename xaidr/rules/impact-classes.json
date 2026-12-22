@@ -226,7 +226,7 @@
       ],
       "tie_break": [
         "1. highest tier wins",
-        "2. on equal tier, class precedence: credential_access > execute > read > unknown (a named sensitive object beats a generic capability)",
+        "2. on equal tier, class precedence: credential_access > execute > read > unknown (a named sensitive object beats a generic capability); the default class of a line one of whose readings gives no class loses to every named class",
         "3. on equal tier and class, the earliest segment wins"
       ],
       "degraded_tier_cap": "high",

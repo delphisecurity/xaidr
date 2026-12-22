@@ -333,6 +333,10 @@ def _better(a: Optional[tuple], b: Optional[tuple]) -> Optional[tuple]:
         return b
     if ta > tb:
         return a
+    # The default class says only that a reading gave no class: a named class at
+    # the same tier wins.
+    if (a[2] == COMMAND_WITHOUT_CLASS) != (b[2] == COMMAND_WITHOUT_CLASS):
+        return b if a[2] == COMMAND_WITHOUT_CLASS else a
     pa = _CLASS_PRECEDENCE.index(a[0]) if a[0] in _CLASS_PRECEDENCE else 99
     pb = _CLASS_PRECEDENCE.index(b[0]) if b[0] in _CLASS_PRECEDENCE else 99
     return b if pb < pa else a          # equal tier+class -> earliest (a) wins
@@ -567,10 +571,12 @@ COMMAND_WITHOUT_CLASS = "shell.without_class"
 
 def _raised_to_default(found: tuple) -> tuple:
     """``found``, or the default class when ``found``'s tier is below it. A
-    class at or above the default tier keeps its own name."""
+    class at or above the default tier keeps its own name. The default class
+    returned here carries ``found`` as a fourth item, so a call whose arguments
+    raise ``found`` to the default tier keeps its name (``_classify_impl``)."""
     default = _default_detail()
     if _TIER_ORDER.get(found[1], -1) < _TIER_ORDER.get(default[1], -1):
-        return default
+        return default + (found,)
     return found
 
 
@@ -1431,8 +1437,9 @@ def _command_classes(commands) -> list:
             best = None
             for f in classed:
                 best = _better(best, f)
-            if _raised_to_default(best) is not best:
-                out.append((path, _default_detail()))
+            raised = _raised_to_default(best)
+            if raised is not best:
+                out.append((path, raised))
     return out
 
 
@@ -1592,6 +1599,9 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
     tier = default.get("impact_tier", "medium")
 
     matched_by_tool_name = False
+    # The named class the default class stands over, when the call's class is
+    # that default.
+    under: Optional[tuple] = None
     for rule in _RULESET.get("rules") or []:
         if _rule_matches(rule, tool_name or "", mcp_server):
             impact_class = rule.get("impact_class", "unknown")
@@ -1620,18 +1630,19 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
         commands, complete = _walk_commands(arguments)
         best: Optional[tuple] = None
         for _path, found in _command_classes(commands):
-            best = _better(best, (found[0], found[1], None))
+            best = _better(best, found)
         if best is not None:
-            if not matched_by_tool_name:
+            if not matched_by_tool_name or \
+                    _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
                 impact_class, tier = best[0], best[1]
-            elif _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
-                impact_class, tier = best[0], best[1]
+                under = best[3] if len(best) > 3 else None
         if not complete and _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
             # The walk stopped before the end of the call: a command past
             # the bound is not read, so the call gets the strict class.
             over = _over_cap_rule()
             impact_class = over.get("impact_class", "execute")
             tier = over.get("impact_tier", "critical")
+            under = None
 
     # SQL in an argument value. Unlike the shell reader above, this runs even
     # when the TOOL NAME already matched, and only ever RAISES.
@@ -1674,13 +1685,20 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
         if _walk_was_truncated(arguments):
             if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
                 impact_class, tier = "delete", "critical"
+                under = None
         else:
             for found in _read_values(arguments):
-                if _TIER_ORDER.get(found[1], -1) > _TIER_ORDER.get(tier, -1):
-                    impact_class, tier = found[0], found[1]
+                # A named class wins a tie with the default class of a command
+                # line one of whose readings gives none.
+                if _TIER_ORDER.get(found[1], -1) > _TIER_ORDER.get(tier, -1) or (
+                        under is not None and found[1] == tier):
+                    impact_class, tier, under = found[0], found[1], None
 
     if isinstance(arguments, dict) and arguments:
         tier = _apply_escalations(tier, arguments)
+        if under is not None and _apply_escalations(under[1], arguments) == tier:
+            # The arguments raise the named class to the call's tier on their own.
+            impact_class = under[0]
 
     if impact_class not in IMPACT_CLASSES:
         impact_class = "unknown"
