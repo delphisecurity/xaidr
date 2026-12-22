@@ -348,18 +348,34 @@ def _over_cap_rule() -> dict:
     return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
 
 
-def _is_over_cap(seg, one_of_several: bool = False) -> bool:
-    """A segment the parser did not read whole, and not interpreter source.
+def _is_over_cap(seg, line, alternative: bool = False) -> bool:
+    """True when ``seg``, a segment of a reading of ``line``, says the call
+    could not be read. That is so in two cases, and never for interpreter source:
 
-    In ``one_of_several`` readings (an alternative reading of a line,
-    ``command_readings``, or a ``ReadingLine``), a segment whose only reason is
-    an unpaired quote is read word by word for its class and is not over the
-    cap: whether a line can be read is decided by the line as the shell reads
-    it alone."""
+    * the value's own line is past a size bound (``BOUND_REASONS``), at any
+      payload depth;
+    * the text as given, a string under a ``SHELL_LINE_KEYS`` key at the top
+      level of the call (any ``line`` that is not a ``ReadingLine``), holds a
+      quote that never closes, in the line itself and not in a payload.
+
+    Every other reading is derived from the text: an ``alternative`` one
+    (``command_readings``), a payload, a line built from a list, a nested value,
+    a canonical line. A segment of one that cannot be read is read word by word
+    for its class, and says nothing about the call by itself. A segment
+    returned because the reader raised is a fault, and always counts."""
+    from ..scanner.command_parse import BOUND_REASONS, READER_RAISED
+
     reasons = getattr(seg, "degraded_reasons", None) or ()
-    if one_of_several and seg.parse_degraded and set(reasons) <= {"quote"}:
+    if not seg.parse_degraded or "interpreter" in reasons:
         return False
-    return bool(seg.parse_degraded) and "interpreter" not in reasons
+    if READER_RAISED in reasons:
+        return True
+    if alternative or not getattr(line, "written", True):
+        return False
+    if not BOUND_REASONS.isdisjoint(reasons):
+        return True
+    return ("quote" in reasons and not isinstance(line, ReadingLine)
+            and not getattr(seg, "depth", 0))
 
 
 # ── what a reader could not read ─────────────────────────────────────────────
@@ -587,16 +603,14 @@ def _default_detail() -> tuple:
             COMMAND_WITHOUT_CLASS)
 
 
-def _classify_segments(segments, alternative: bool = False,
-                       floor_applies: bool = True,
-                       one_of_several: bool = False) -> Optional[tuple]:
-    """``(impact_class, impact_tier, rule_id)`` for one reading of a line, its
+def _classify_segments(segments, line, alternative: bool = False,
+                       floor_applies: bool = True) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for one reading of ``line``, its
     parsed ``segments``, or ``None``. With ``alternative``, the segments are a
     second reading of the line (``command_readings``): a class from it
     counts only when it is at least the class the call has with no command
     class, as a class from comment text does. With ``floor_applies`` False,
-    every class counts: ``None`` then means the reading gives no class. With
-    ``one_of_several``, the line is a ``ReadingLine`` (``_is_over_cap``)."""
+    every class counts: ``None`` then means the reading gives no class."""
     best_clean: Optional[tuple] = None      # from non-degraded segments
     best_any: Optional[tuple] = None
     over = _over_cap_rule()
@@ -606,7 +620,7 @@ def _classify_segments(segments, alternative: bool = False,
     floor = _TIER_ORDER.get(
         (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
     for seg in segments:
-        if _is_over_cap(seg, alternative or one_of_several):
+        if _is_over_cap(seg, line, alternative):
             strict = (_detail(_shell_raised()) if _raised_reason(seg) else
                       (over.get("impact_class", "execute"),
                        over.get("impact_tier", "critical"), over.get("id")))
@@ -672,16 +686,14 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
         # class only at or above the class the call has with no command class,
         # so it can only raise one. A reading that gives no class at all does
         # not say what the line does: the line keeps the default class too.
-        several = isinstance(command, ReadingLine)
-        every = several and command.alternative
+        every = getattr(command, "alternative", False)
         found, without = None, False
         for segments, alternative in readings:
             if segments:
-                found = _better(found, _classify_segments(
-                    segments, alternative or every, one_of_several=several))
+                over = alternative or every
+                found = _better(found, _classify_segments(segments, command, over))
                 without = without or _classify_segments(
-                    segments, alternative or every, floor_applies=False,
-                    one_of_several=several) is None
+                    segments, command, over, floor_applies=False) is None
         if found is not None and without:
             found = _raised_to_default(found)
         return found
@@ -714,10 +726,12 @@ def classify_command_findings(command: str) -> list:
     * a segment of a non-shell interpreter's payload never produces a finding.
       Python/Perl source shell-tokenized into pseudo-names is an approximation;
       it may contribute a CLASS but must not, on its own, block a call.
-    * any other segment the parser did not read whole produces the
-      ``shell.over_cap`` finding (``command_classifiers.aggregation.over_cap``)
-      and no other: what it did not read may be anything. A segment the parser
-      returned because it raised produces ``SHELL_READER_RAISED`` instead.
+    * a segment that says the call could not be read (``_is_over_cap``)
+      produces the ``shell.over_cap`` finding
+      (``command_classifiers.aggregation.over_cap``) and no other: what it did
+      not read may be anything. A segment the parser returned because it raised
+      produces ``SHELL_READER_RAISED`` instead. Any other segment not read whole
+      gives its class and no finding here; the content rules read its text.
 
     Never raises: a fault on a non-empty line returns the ``SHELL_READER_RAISED``
     finding.
@@ -750,10 +764,9 @@ def classify_command_findings(command: str) -> list:
 
         # Each reading of the line (`command_readings`) is read on its own,
         # and its findings are added.
-        several = isinstance(command, ReadingLine)
         for reading, alternative in readings:
             for seg in reading:
-                if _is_over_cap(seg, alternative or several):
+                if _is_over_cap(seg, command, alternative):
                     _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
                     continue
                 if seg.parse_degraded:
@@ -1240,12 +1253,10 @@ def bound_faults(arguments) -> list:
         from ..scanner.command_parse import parse_command
 
         for command in extract_shell_commands(arguments):
-            # An unpaired quote counts in the value's own line, not in a line
-            # built from it (`ReadingLine.written`).
-            built = not getattr(command, "written", True)
-            if any(seg.parse_degraded and not (
-                    built and set(seg.degraded_reasons) <= {"quote"})
-                    for seg in parse_command(command)):
+            # The value's own line counts, not a line built from it
+            # (`ReadingLine.written`).
+            if getattr(command, "written", True) and any(
+                    seg.parse_degraded for seg in parse_command(command)):
                 faults.append(BOUND_COMMAND_DEGRADED)
                 break
     except Exception:
@@ -1304,18 +1315,21 @@ _MAX_COMMAND_DEPTH = MAX_ARGUMENT_DEPTH
 
 #: Keys whose string value is a command line as the shell reads it: a quote
 #: there that never closes is a line the shell itself cannot run, so the reader
-#: reports it as not read. Under the other ``SHELL_ARG_KEYS`` (``code``,
+#: reports it as not read at the top level of the call. Under the other
+#: ``SHELL_ARG_KEYS`` (``code``,
 #: ``args``) a value is scanned for commands; it is often source code or a
 #: label, where a lone quote is ordinary text.
 SHELL_LINE_KEYS = ("command", "cmd", "script", "shell")
 
-_SHELL_QUOTING = re.compile(r"""([\\'"])""")
+#: An escaped backslash, an escaped separator, or a lone quote or backslash.
+_SHELL_QUOTING = re.compile(r"""\\\\|\\[;&|]|[\\'"]""")
 
 
 def _has_unbalanced_quote(line: str) -> bool:
     from ..scanner.command_parse import parse_command
 
-    return any("quote" in seg.degraded_reasons for seg in parse_command(line))
+    return any(not {"quote", "escape"}.isdisjoint(seg.degraded_reasons)
+               for seg in parse_command(line))
 
 
 def _list_words(value) -> list:
@@ -1327,20 +1341,25 @@ def _list_words(value) -> list:
 
 def _literal(line: str) -> str:
     """``line`` with every quote and backslash escaped, so the shell reader
-    takes each as a literal character and reads every separator in it."""
-    return _SHELL_QUOTING.sub(r"\\\1", line)
+    takes each as a literal character and reads every separator in it. A
+    separator after a backslash is no separator, and is left escaped."""
+    return _SHELL_QUOTING.sub(
+        lambda m: m.group() if m.group()[-1] in ";&|"
+        else "".join("\\" + c for c in m.group()), line)
 
 
 class ReadingLine(str):
-    """One of the command lines a value is read as, when it is read as several.
-    An unpaired quote in it, at any depth, is read word by word for its class
-    and never makes the value one that could not be read.
+    """A command line that is not a call's text as given: one of the lines a value
+    is read as, a value under a nested key, or a rewriting of a line. A quote in
+    it that does not pair up is read word by word for its class and never makes
+    the value one that could not be read (``_is_over_cap``).
 
     * ``alternative``: every reading of the line is an alternative reading
       (``command_readings``), so a class from it counts only at or above the
       class a call has with no command class.
     * ``written``: the line is the value's own text, a string as it is or the
-      items of a list joined with single spaces. Its first word is a command. A
+      items of a list joined with single spaces. Its first word is a command,
+      and a size bound it is past is a bound the input is past. A
       line that is not written is built from the value (the items as separate
       words, the quotes taken literally, one item on its own): what it runs is
       classed, and its first word can be an argument, so an unresolved variable
@@ -1356,10 +1375,8 @@ class ReadingLine(str):
 
 
 def read_as(line: str, text: str) -> str:
-    """``text``, a rewriting of ``line``, read as ``line`` is."""
-    if isinstance(line, ReadingLine):
-        return ReadingLine(text, line.alternative, line.written)
-    return text
+    """``text``, a rewriting of ``line``: a reading derived from it."""
+    return ReadingLine(text, getattr(line, "alternative", False))
 
 
 #: Items of a word list that are shell separators: each ends a command.
@@ -1401,8 +1418,8 @@ def _list_lines(words: list) -> list:
       reading, and the item is also read with its quotes taken literally.
 
     Each is a ``ReadingLine``: every line is classed and the strictest wins, and
-    a quote that does not pair up in one of them never makes the list one that
-    could not be read. Parses nothing."""
+    one of them that cannot be read never makes the list one that could not be
+    read, unless the joined line is past a size bound. Parses nothing."""
     joined = " ".join(words)
     written = ReadingLine(joined, alternative=not _quotes_pair_up(joined), written=True)
     out = [ReadingLine(_separate_words(words)), ReadingLine(_literal(joined)), written]
@@ -1445,17 +1462,20 @@ def _command_lines(key: str, value) -> list:
     :func:`_list_lines` gives: as separate words, and as one command line, the
     stricter reading winning, since every line is classed.
 
-    A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
-    string whose quotes do not pair up is read with its quotes taken literally,
-    so a command after the quote is still read, and as written, as an
-    alternative reading (``ReadingLine``); the imbalance alone gives no finding
-    and no note."""
+    A string is a command line. Under a key outside ``SHELL_LINE_KEYS`` it is a
+    ``ReadingLine``, and one whose quotes do not pair up is read with its quotes
+    taken literally, so a command after the quote is still read, and as written,
+    as an alternative reading; the imbalance alone gives no finding and no
+    note."""
     if isinstance(value, str):
         if not value.strip():
             return []
-        if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
-            return [_literal(value), ReadingLine(value, alternative=True, written=True)]
-        return [value]
+        if key in SHELL_LINE_KEYS:
+            return [value]
+        if _has_unbalanced_quote(value):
+            return [ReadingLine(_literal(value)),
+                    ReadingLine(value, alternative=True, written=True)]
+        return [ReadingLine(value, written=True)]
     if isinstance(value, (list, tuple)) and value:
         words = _list_words(value)
         return _list_lines(words) if words else []
@@ -1523,6 +1543,9 @@ def _walk_commands(arguments, lines=None) -> tuple:
                     if len(out) >= _MAX_COMMAND_VALUES:
                         state["complete"] = False
                         return
+                    if depth > 1 and type(line) is str:
+                        # Under a nested key: read, and not the text as given.
+                        line = ReadingLine(line, written=True)
                     out.append((here, line))
             if isinstance(value, (dict, list, tuple)):
                 walk(value, depth + 1, here,

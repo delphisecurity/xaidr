@@ -212,7 +212,7 @@ def _strictest(line):
     best = None
     for segs, alternative in command_readings(line):
         if segs:
-            best = _better(best, _classify_segments(segs, alternative))
+            best = _better(best, _classify_segments(segs, line, alternative))
     return best
 
 
