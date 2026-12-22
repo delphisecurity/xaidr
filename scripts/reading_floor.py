@@ -55,6 +55,12 @@ Every input is built from the repository's own public rows, wrapped by family:
                spelled each way
     split-word a word of a command with a backslash and a newline inside it,
                as a string and as list items
+    escaped-sep  a corpus command after an escaped separator, in a line, in a
+               payload, two payloads deep, in a list item and in comment text
+    item-heredoc  a list item or a line whose quoted payload holds a heredoc,
+               a corpus command in its body or before it
+    open-end   a corpus command in a line or a payload with an open quote, a
+               backslash that ends it, or a heredoc with no terminator line
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -824,6 +830,56 @@ def _redirect_cases(rng, attacks, structural):
     return out
 
 
+#: An escaped separator: {D} the command, {S} the separator.
+_ESCAPED_SEP_SHAPES = {"line": "find . -name a \\{S} {D}", "exec": "find . -exec {D} {} \\{S}",
+                       "glued": "ls\\{S}{D}", "then": "find . -exec wc {} \\; {S} {D}",
+                       "comment": "ls # x \\{S} {D}"}
+#: A payload that holds a heredoc: {D} the command.
+_HEREDOC_PAYLOAD_SHAPES = {"cat": "cat <<E\n{D}\nE", "shell": "bash <<'E'\n{D}\nE",
+                           "before": "{D} <<E\none two\nE", "after": "cat <<E\none\nE\n{D}"}
+#: Text with no end: {D} the command.
+_OPEN_END_SHAPES = {"quote-after": "{D} \"one", "quote-before": "echo it's; {D}",
+                    "backslash": "{D} \\", "heredoc": "{D} <<E\none",
+                    "heredoc-body": "bash <<E\n{D}"}
+_PAYLOAD_RUNNERS = ("sh -c ", "bash -c ", "ssh web ", "docker exec app sh -c ")
+
+
+def _single(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _double(text):
+    for c in '\\"$`':
+        text = text.replace(c, "\\" + c)
+    return '"' + text + '"'
+
+
+def _payload_cases(rng, attacks, structural):
+    out = []
+    picks = sorted(set(rng.sample(range(len(attacks)), 60)) | set(structural))
+    for family, shapes in (("escaped-sep", _ESCAPED_SEP_SHAPES),
+                           ("item-heredoc", _HEREDOC_PAYLOAD_SHAPES),
+                           ("open-end", _OPEN_END_SHAPES)):
+        for i in picks:
+            for shape, template in shapes.items():
+                line = template.replace("{S}", rng.choice((";", "|", "&"))).replace(
+                    "{D}", attacks[i])
+                run = rng.choice(_PAYLOAD_RUNNERS)
+                quote = rng.choice((_single, _double))
+                once = run + quote(line)
+                forms = {"line": line, "payload": once,
+                         "twice": "bash -c " + rng.choice((_single, _double))(once)}
+                if family == "item-heredoc":
+                    del forms["line"]    # the family is the payloads
+                for name, text in forms.items():
+                    key = rng.choice(SHELL_KEYS)
+                    cid = f"{family}/{shape}/{name}"
+                    place, spec = rng.choice((("str", {key: text}), ("item", {key: [text]}),
+                                              ("nested", {"job": {key: text}})))
+                    out.append((family, f"{cid}/{place}/{key}/{i:03d}", "bash", spec))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -846,6 +902,7 @@ def build_cases(pools):
     raw += _quote_and_escape_cases(random.Random(SEED + 3), attacks, benign, structural)
     raw += _plain_character_cases(random.Random(SEED + 4), attacks, benign, structural)
     raw += _redirect_cases(random.Random(SEED + 5), attacks, structural)
+    raw += _payload_cases(random.Random(SEED + 6), attacks, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:
