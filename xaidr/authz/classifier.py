@@ -300,7 +300,10 @@ def _segment_matches(block: dict, seg) -> bool:
     raw_pattern = block.get("raw_pattern")
     if raw_pattern is not None:
         matched_anything = True
-        if not raw_pattern.search(seg.raw or ""):
+        # The text as written, and with each spelled word written plain: the
+        # line the content rules read.
+        if not raw_pattern.search(seg.raw or "") and \
+                not raw_pattern.search(seg.line):
             return False
 
     return matched_anything

@@ -80,8 +80,7 @@ from .value_origin import _ledger as _vo_ledger  # noqa: F401  (the input batch,
 from .value_origin._designations import source_matches as _vo_source_matches
 from .reporters import Reporter, safe_fault
 from .scanner.a2a_structural import A2AStructuralValidator, A2AIdTracker
-from .scanner.command_parse import reconstruct as _reconstruct_command
-from .scanner.command_parse import locale_text as _locale_text
+from .scanner.command_parse import reading_lines as _reading_lines
 from .scanner.canonicalize import canonicalize as _canonicalize
 from .scanner.privilege_action import scan_privileged_action as _privilege_findings
 from .scanner.resource_bound import scan_resource_bounds as _resource_findings
@@ -2963,6 +2962,19 @@ class DelphiSensor:
             for t in _scan_l1(residue[:_L1_MAX_SCAN_CHARS]).threats
         )
 
+    @staticmethod
+    def _reading_texts(tool_name: str, command: str, scanned: str = "") -> list:
+        """The texts the content rules read for one command line, each once: for
+        every reading of it (`reading_lines`), the line after the tool name, and
+        the canonical line where it differs. ``scanned`` is a line already read."""
+        out = []
+        for line, canonical in _reading_lines(command):
+            if line and line != scanned:
+                out.append(f"{tool_name} {line}")
+            if canonical and canonical not in (line, scanned):
+                out.append(canonical)
+        return list(dict.fromkeys(out))
+
     def _scan_tool_call_impl(
         self,
         tool_name: str,
@@ -3105,25 +3117,13 @@ class DelphiSensor:
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
             for shell_command in _extract_shell_commands(arguments or {}):
-                # Every reading's reconstruction: as the shell reads the line,
-                # the whole text with `#` an ordinary character, each with a
-                # `$'...'` word undecoded, and each with `$"..."` read as
-                # `"..."` (empty when a reading adds nothing).
-                rebuilts = [_reconstruct_command(shell_command)]
-                if "#" in shell_command:
-                    rebuilts.append(_reconstruct_command(shell_command, comments=False))
-                if "$'" in shell_command:
-                    rebuilts.append(_reconstruct_command(shell_command, ansi_c=False))
-                    if "#" in shell_command:
-                        rebuilts.append(_reconstruct_command(
-                            shell_command, comments=False, ansi_c=False))
-                if '$"' in shell_command:
-                    _plain = _locale_text(shell_command)
-                    rebuilts.append(_reconstruct_command(_plain))
-                    if "#" in _plain:
-                        rebuilts.append(_reconstruct_command(_plain, comments=False))
-                for rebuilt in dict.fromkeys(rebuilts):
-                    if rebuilt and rebuilt != shell_command:
+                # The text of every reading the classifier makes of the line
+                # (`reading_lines`): each spelled word written plain in its
+                # place, and the canonical reconstruction.
+                # The line in its place is read after the tool name, as the
+                # argument text is.
+                for rebuilt in self._reading_texts(tool_name, shell_command, shell_command):
+                    if rebuilt:
                         rebuilt = self._arg_normalizer().normalize(rebuilt)
                         danger.extend(
                             t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
@@ -3160,13 +3160,14 @@ class DelphiSensor:
                 # raise a verdict; keyed by language so SQL and URL reuse the seam.
                 canonical = _canonicalize(shell_command, "shell")
                 if canonical.text and canonical.text != shell_command:
-                    canon_rebuilt = _reconstruct_command(canonical.text) or canonical.text
-                    canon_rebuilt = self._arg_normalizer().normalize(canon_rebuilt)
-                    danger.extend(
-                        t for t in _scan_l1(canon_rebuilt[:_L1_MAX_SCAN_CHARS]).threats
-                        if t.category in _TOOL_ARG_KEEP_CATEGORIES
-                        and t.rule not in {x.rule for x in danger}
-                    )
+                    for canon_rebuilt in self._reading_texts(
+                            tool_name, canonical.text) or [canonical.text]:
+                        canon_rebuilt = self._arg_normalizer().normalize(canon_rebuilt)
+                        danger.extend(
+                            t for t in _scan_l1(canon_rebuilt[:_L1_MAX_SCAN_CHARS]).threats
+                            if t.category in _TOOL_ARG_KEEP_CATEGORIES
+                            and t.rule not in {x.rule for x in danger}
+                        )
                     for f in _command_findings(canonical.text):
                         if f["rule"] in {x.rule for x in danger}:
                             continue

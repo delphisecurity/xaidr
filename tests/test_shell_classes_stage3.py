@@ -166,7 +166,7 @@ def test_reconstruction_does_not_manufacture_a_new_block(cmd, monkeypatch):
     import xaidr.sensor as sensor_mod
 
     after = _run(cmd).action
-    monkeypatch.setattr(sensor_mod, "_reconstruct_command", lambda t, **k: "")
+    monkeypatch.setattr(sensor_mod, "_reading_lines", lambda t: [])
     before = _run(cmd).action
     assert after == before, (
         f"reconstruction changed the verdict for {cmd!r}: {before} -> {after}"

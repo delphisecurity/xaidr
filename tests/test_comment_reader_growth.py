@@ -4,7 +4,8 @@ Each family pairs a comment-heavy line with a line of the same length and
 shape that holds no `#`, and times each reading of the comment line
 (`parse_command`; `whole_text_reading`, which reads every `#` as an ordinary
 character and a line whose quotes do not pair word by word; and each with a
-`$'...'` word undecoded, and with each `$"` read as `"`) against `parse_command` on the plain line, at five sizes,
+`$'...'` word undecoded, with it read as a shell with no ANSI-C quoting reads it,
+and with each `$"` read as `"`) against `parse_command` on the plain line, at five sizes,
 four doublings up to the 65,536-character bound. A reading that takes `#` as an
 ordinary character sees the comment line's quotes pair across lines, so its plain
 line is the comment line with each `#` written as `x`: both lines then hold the
@@ -51,11 +52,13 @@ READINGS = {
     "whole-text": whole_text_reading,
     "undecoded": lambda t: parse_command(t, ansi_c=False),
     "whole-text-undecoded": lambda t: whole_text_reading(t, ansi_c=False),
+    "no-ansi-c": lambda t: parse_command(t, ansi_c=None),
+    "whole-text-no-ansi-c": lambda t: whole_text_reading(t, ansi_c=None),
     "locale": lambda t: parse_command(locale_text(t)),
 }
 
 #: The readings that take every `#` as an ordinary character.
-WHOLE_TEXT = ("whole-text", "whole-text-undecoded")
+WHOLE_TEXT = ("whole-text", "whole-text-undecoded", "whole-text-no-ansi-c")
 
 
 def _plain_line(family, reading):

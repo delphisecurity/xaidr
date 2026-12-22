@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import command_parse as _command_parse
-from .command_parse import parse_command, _normalize_name
+from .command_parse import parse_command, whole_text_reading, _normalize_name
 
 # Input cap: the shell reader's own (``command_parse._MAX_INPUT_CHARS``), read
 # at call time. A smaller cap here would cut a line the reader reads whole, and
@@ -211,10 +211,15 @@ def _ifs_reassigned_verdict(text: str) -> List[Dict[str, object]]:
 
 def _unresolved_construct_verdict(text: str) -> List[Dict[str, object]]:
     """Verdicts for command substitution / backticks and unresolved variables,
-    following the verdict table. Reads the parse; never executes anything."""
+    following the verdict table. Reads the parse, with a ``$'...'`` word both
+    decoded and as written (in comment text and in the whole text), and gives
+    each finding once; never executes anything."""
     findings: List[Dict[str, object]] = []
     try:
         segments = parse_command(text)
+        if "$'" in text:
+            segments = (segments + parse_command(text, ansi_c=False)
+                        + whole_text_reading(text, ansi_c=False))
     except Exception:
         return findings
     for seg in segments:
@@ -248,7 +253,7 @@ def _unresolved_construct_verdict(text: str) -> List[Dict[str, object]]:
             # the unresolved token is the target. Flag, not block.
             findings.append(_finding(
                 "canon.unresolved_destructive_target", _FLAG_CATEGORY, 0.4))
-    return findings
+    return list({f["rule"]: f for f in findings}.values())
 
 
 def _has_resolved_destructive_segment(text: str) -> bool:

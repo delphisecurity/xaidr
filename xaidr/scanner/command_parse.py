@@ -273,6 +273,19 @@ class ParsedCommand:
     separator: str = ""
     heredocs: List[Dict[str, Any]] = field(default_factory=list)
     commented: bool = False
+    #: The segment's text with its own spacing, the offset where comment text
+    #: starts (or -1) and whether `$'...'` is decoded: what :func:`_line_as_read`
+    #: renders.
+    source: tuple = field(default=("", -1, True), repr=False, compare=False)
+
+    @property
+    def line(self) -> str:
+        """The segment's own text with each spelled word written plain: the
+        text every reader of this segment's text reads (:func:`_line_as_read`)."""
+        try:
+            return _line_as_read(self)
+        except Exception:
+            return self.raw
 
 
 #: The ``degraded_reasons`` entry of a segment returned because the parser
@@ -282,7 +295,7 @@ _UNREAD_RAW_CHARS = 200
 
 
 def parse_command(text: str, comments: bool = True,
-                  ansi_c: bool = True) -> List[ParsedCommand]:
+                  ansi_c: Optional[bool] = True) -> List[ParsedCommand]:
     """Parse a shell command line into structured segments.
 
     Splits on ``|``, ``||``, ``&&``, ``;`` and newlines, then for each segment
@@ -298,7 +311,9 @@ def parse_command(text: str, comments: bool = True,
             text is comment text (see :func:`whole_text_reading`).
         ansi_c: When False, a ``$'...'`` word is not decoded: the quotes are
             taken out and its backslash escapes are kept as written (see
-            :func:`command_readings`).
+            :func:`command_readings`). When None, it is read as a shell with no
+            ANSI-C quoting reads it: a ``$``, then a single-quoted string that
+            ends at the next quote, also after a backslash.
 
     Returns:
         One :class:`ParsedCommand` per segment, in source order.
@@ -323,7 +338,7 @@ def parse_command(text: str, comments: bool = True,
                               degraded_reasons=[READER_RAISED])]
 
 
-def whole_text_reading(text: str, ansi_c: bool = True) -> List[ParsedCommand]:
+def whole_text_reading(text: str, ansi_c: Optional[bool] = True) -> List[ParsedCommand]:
     """The segments of ``text`` read with ``#`` as an ordinary character
     everywhere: no comment text, quotes and line continuation read as anywhere
     else. A caller reads them as well as :func:`parse_command`'s, and the
@@ -346,7 +361,9 @@ def command_readings(text: str) -> List[tuple]:
     ``alternative`` False. The others, each ``alternative``, are the whole
     text with ``#`` an ordinary character (when the line holds a ``#``) and,
     when the line holds a ``$'...'`` word, each of those readings with that
-    word not decoded, and, when the line holds ``$"``, the line with each
+    word not decoded (and, when the line also holds an escaped quote, with the
+    word read as a shell with no ANSI-C quoting reads it), and, when the line
+    holds ``$"``, the line with each
     ``$"...."`` read as the double-quoted word it is when no translation is
     installed (:func:`locale_text`), read both ways. The strictest reading
     wins; an alternative reading never makes a line one that could not be
@@ -354,13 +371,15 @@ def command_readings(text: str) -> List[tuple]:
     out = [(parse_command(text), False)]
     if not isinstance(text, str):
         return out
-    undecoded = "$'" in text
-    if undecoded:
-        out.append((parse_command(text, ansi_c=False), True))
+    undecoded: tuple = ()
+    if "$'" in text:
+        undecoded = (False, None) if "\\'" in text else (False,)
+    for ansi_c in undecoded:
+        out.append((parse_command(text, ansi_c=ansi_c), True))
     if "#" in text:
         out.append((whole_text_reading(text), True))
-        if undecoded:
-            out.append((whole_text_reading(text, ansi_c=False), True))
+        for ansi_c in undecoded:
+            out.append((whole_text_reading(text, ansi_c=ansi_c), True))
     if '$"' in text:
         plain = locale_text(text)
         out.append((parse_command(plain), True))
@@ -421,13 +440,37 @@ def reconstruct(text: str, comments: bool = True, ansi_c: bool = True) -> str:
                     else whole_text_reading(text, ansi_c=ansi_c))
     except Exception:
         return ""
-    if not segments:
-        return ""
+    return _joined(segments, _render_segment)
 
+
+def reading_lines(text: str) -> List[tuple]:
+    """``[(line, canonical)]``, each once: the text of every reading of a command
+    line the classifier makes (:func:`command_readings`), for a reader of text.
+
+    * ``line`` is the line as written with each spelled word written plain
+      (``ParsedCommand.line``, which the class rules read too), so every word
+      and redirection stays where the line has it.
+    * ``canonical`` is the line with its quotes taken out and its redirections
+      last (:func:`reconstruct`).
+
+    Never raises."""
+    out: List[tuple] = []
+    for segments, _alternative in command_readings(text):
+        try:
+            out.append((_joined(segments, lambda seg: seg.line),
+                        _joined(segments, _render_segment)))
+        except Exception:
+            continue
+    return list(dict.fromkeys(out))
+
+
+def _joined(segments: List[ParsedCommand], render) -> str:
+    """``segments`` as one text, each rendered by ``render`` and joined with the
+    separator the line has; a nested segment is on a line of its own."""
     top: List[str] = []
     nested: List[str] = []
     for seg in segments:
-        rendered = _render_segment(seg)
+        rendered = render(seg)
         if not rendered:
             continue
         if seg.nested:
@@ -445,6 +488,49 @@ def reconstruct(text: str, comments: bool = True, ansi_c: bool = True) -> str:
     lines = ["".join(top)] if top else []
     lines.extend(nested)
     return "\n".join(line for line in lines if line.strip())
+
+
+#: Outside a word's own text: a character the shell reads as syntax, or a quote.
+_SYNTAX = r"\s'\"\\$`<>|&;()#*"
+_PLAIN_TEXT = re.compile(rf"[^{_SYNTAX}]*\Z")
+#: One escape or one quoted span. Each alternative reads its text one way.
+_SPAN = re.compile(
+    r"""\\(?P<esc>.)|'(?P<single>[^']*)'|"(?P<double>[^"\\]*(?:\\.[^"\\]*)*)"|(?P<open>['"\\])""",
+    re.S)
+
+
+def _plainly(text: str) -> Optional[str]:
+    """``text`` with each quoted span and each escape that holds only plain
+    characters written without its quotes or backslash: ``b''ash`` and ``"bash"``
+    as ``bash``. A span that holds a space or shell syntax keeps its quotes, and
+    so does an empty word. ``None`` when a quote does not close. Linear."""
+    out: List[str] = []
+    at = 0
+    for m in _SPAN.finditer(text):
+        if m.group("open") is not None:
+            return None
+        out.append(text[at:m.start()])
+        at = m.end()
+        value = m.group(m.lastgroup)
+        alone = (not value and (m.start() == 0 or text[m.start() - 1] in _TOKEN_SPACE)
+                 and (at == len(text) or text[at] in _TOKEN_SPACE))
+        out.append(m.group() if alone or not _PLAIN_TEXT.match(value) else value)
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _line_as_read(seg: ParsedCommand) -> str:
+    """One parsed segment's own text, every word and redirection in its place,
+    with each spelled word written plain (:func:`_plainly`), as the reading the
+    segment came from reads it. Text whose quotes do not pair up is kept as
+    written."""
+    text, comment_at, ansi_c = seg.source
+    head, tail = (text, "") if comment_at < 0 else (text[:comment_at], text[comment_at:])
+    parts = []
+    for part in (head, tail):
+        plain = _plainly(_expand_ansi_c(part) if ansi_c else part)
+        parts.append(part if plain is None else plain)
+    return "".join(parts).strip()
 
 
 def _render_segment(seg: ParsedCommand) -> str:
@@ -495,7 +581,7 @@ def _parse_impl(
         return []
 
     out: List[ParsedCommand] = []
-    split = _split_segments(text, comments)
+    split = _split_segments(text, comments, ansi_c is not None)
     # after[i]: a segment holding a command follows segment i. Computed once, so
     # the cap check below does not rescan the rest of the line per segment.
     after = [False] * len(split)
@@ -745,7 +831,7 @@ def _try_b64(value: str) -> Optional[str]:
     return None
 
 
-def _split_segments(text: str, comments: bool = True) -> List[tuple]:
+def _split_segments(text: str, comments: bool = True, decode: bool = True) -> List[tuple]:
     """Split on shell separators, respecting quotes so `;` inside a string stays.
 
     Returns ``(separator_before, segment, heredocs, reason, comment_at)``
@@ -767,6 +853,9 @@ def _split_segments(text: str, comments: bool = True) -> List[tuple]:
     of its own (:func:`_tokenize` reads it): a command written after a
     separator in a comment is read and classed. A ``#`` anywhere else is an
     ordinary character, and with ``comments`` False every ``#`` is.
+
+    With ``decode`` False a ``$'...'`` span is read as a shell without ANSI-C
+    quoting reads it: a plain single-quoted string, closed by the next quote.
 
     Hand-rolled rather than regex: a regex cannot track quote state, and
     splitting inside a quoted argument would invent segments that the shell
@@ -906,7 +995,7 @@ def _split_segments(text: str, comments: bool = True) -> List[tuple]:
             continue
         if ch in ("'", '"'):
             quote = ch
-            ansi_c = ch == "'" and _is_ansi_c_open(text, i)
+            ansi_c = decode and ch == "'" and _is_ansi_c_open(text, i)
             has_text = True
             word_start = False
             buf.append(ch)
@@ -1429,7 +1518,7 @@ def _parse_segment(raw: str, comment_at: int = -1,
         return None
 
     cmd = ParsedCommand(raw=raw.strip(), parse_degraded=degraded,
-                        degraded_reasons=reasons)
+                        degraded_reasons=reasons, source=(raw, comment_at, ansi_c))
     cmd.expands = any(_EXPANSION.search(t) for t in tokens)
 
     # 1. Leading VAR=value assignments.
