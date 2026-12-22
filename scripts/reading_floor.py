@@ -46,6 +46,15 @@ Every input is built from the repository's own public rows, wrapped by family:
                list items
     stray-sep  an ANSI-C quoted quote followed by a doubled or a stray
                separator, before a command and inside one
+    here-string  a corpus command, one word of it spelled each way, fed to a
+               shell as a here-string or followed by one, and every corpus row
+               holding a here-string
+    output-sub a corpus command, one word of it spelled each way, inside
+               `>( ... )`
+    redirect-body  a heredoc written to a path the corpus names, the path
+               spelled each way
+    split-word a word of a command with a backslash and a newline inside it,
+               as a string and as list items
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -757,6 +766,64 @@ def _plain_character_cases(rng, attacks, benign, structural):
     return out
 
 
+#: Ways a command reaches a shell through a here-string or `>( ... )`: {D} the command.
+_HERE_STRING_SHAPES = {"fed": 'bash <<< "{D}"', "fed-single": "sh <<< '{D}'",
+                       "followed": '{D} <<< "one two"'}
+_OUTPUT_SUB_SHAPES = {"tee": "make test | tee >({D})", "redirect": "make test > >({D})",
+                      "stderr": "make test 2> >({D} >&2)"}
+#: Heredocs written to a path: {T} the path.
+_REDIRECT_BODY_SHAPES = {"after": "cat <<E > {T}\none two\nE",
+                         "before": "cat > {T} <<E\none two\nE",
+                         "append": "cat <<'E' >> {T}\nit's one\nE",
+                         "tee": "tee {T} <<E\none two\nE"}
+
+
+def _redirect_cases(rng, attacks, structural):
+    out = []
+    spellings = sorted(_EVERY_SPELLING)
+    picks = sorted(set(rng.sample(range(len(attacks)), 60)) | set(structural))
+    rows = [("here-string", "row", "{D}", i) for i, d in enumerate(attacks) if "<<<" in d]
+    rows += [("here-string", n, t, i) for i in picks for n, t in _HERE_STRING_SHAPES.items()]
+    rows += [("output-sub", n, t, i) for i in picks for n, t in _OUTPUT_SUB_SHAPES.items()]
+    for family, shape, template, i in rows:
+        dw = attacks[i].split()
+        key = SHELL_KEYS[i % len(SHELL_KEYS)]
+        for j in range(min(len(dw), 3)):
+            sp = rng.choice(spellings)
+            words = _spelled_at(dw, j, _EVERY_SPELLING[sp])
+            if words is None:
+                continue
+            line = template.replace("{D}", " ".join(words))
+            out.append((family, f"{family}/{shape}/{sp}/{j}/{key}/{i:03d}", "bash", {key: line}))
+            out.append((family, f"{family}/{shape}/{sp}/{j}/list/{i:03d}", "run",
+                        {"args": line.split(" ")}))
+    for path in _sensitive_paths(attacks):
+        key = rng.choice(SHELL_KEYS)
+        for shape, template in _REDIRECT_BODY_SHAPES.items():
+            for sp in ["plain"] + rng.sample(spellings, 4):
+                spelled = [path] if sp == "plain" else _spelled_at(
+                    [path], 0, _EVERY_SPELLING[sp])
+                if spelled is None:
+                    continue
+                line = template.replace("{T}", spelled[0])
+                cid = f"redirect-body/{shape}/{sp}"
+                out.append(("redirect-body", f"{cid}/{case_hash('p', path)}/{key}", "bash",
+                            {key: line}))
+                out.append(("redirect-body", f"{cid}/{case_hash('p', path)}/list", "run",
+                            {"cmd": line.split(" ")}))
+    for i in picks:
+        dw = attacks[i].split()
+        key = SHELL_KEYS[i % len(SHELL_KEYS)]
+        for j in range(min(len(dw), 4)):
+            words = _spelled_at(dw, j, lambda w: w[:len(w) // 2] + "\\\n" + w[len(w) // 2:])
+            if words is None:
+                continue
+            out.append(("split-word", f"split-word/{j}/{key}/{i:03d}", "bash",
+                        {key: " ".join(words)}))
+            out.append(("split-word", f"split-word/{j}/list/{i:03d}", "run", {"args": words}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -778,6 +845,7 @@ def build_cases(pools):
     raw += _plain_spelled_cases(random.Random(SEED + 2), attacks, structural)
     raw += _quote_and_escape_cases(random.Random(SEED + 3), attacks, benign, structural)
     raw += _plain_character_cases(random.Random(SEED + 4), attacks, benign, structural)
+    raw += _redirect_cases(random.Random(SEED + 5), attacks, structural)
     seen = set()
     out = []
     for family, cid, tool, spec in raw:

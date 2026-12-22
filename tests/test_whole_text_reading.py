@@ -249,15 +249,19 @@ def test_the_class_is_the_strictest_of_every_reading():
 
 def test_the_findings_are_those_of_every_reading():
     from xaidr.authz.classifier import classify_command_findings
-    missing = []
+    missing, checked = [], 0
     for line in _ansi_c_inputs():
-        undecoded = reconstruct(line, ansi_c=False)
+        # The reconstruction writes a here-string's word without its quotes, which
+        # is another line; tests/test_reading_floor.py reads those lines whole.
+        undecoded = "" if "<<<" in line else reconstruct(line, ansi_c=False)
         if not undecoded:
             continue
+        checked += 1
         got = {f["rule"] for f in classify_command_findings(line)}
         alone = {f["rule"] for f in classify_command_findings(undecoded)}
         if not alone <= got:
             missing.append((line, sorted(alone - got)))
+    assert checked > 300, checked
     assert not missing, (
         f"{len(missing)} lines lack a finding their undecoded reading gives, "
         f"e.g. {missing[:2]!r}")
