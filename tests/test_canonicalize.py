@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from xaidr.scanner.command_parse import reconstruct
+from xaidr.authz import classify
+from xaidr.scanner import command_parse
 from xaidr.scanner.canonicalize import canonicalize
+from xaidr.scanner.command_parse import reconstruct
 
 T = "/tmp/xaidr-scratch/guardfall-target"
 
@@ -183,3 +185,57 @@ def test_an_ansi_c_word_as_written_is_an_unresolved_verb(line):
     the whole text; as written it is a variable, and the finding is given once."""
     rules = [f["rule"] for f in canonicalize(line).findings]
     assert rules == ["canon.unresolved_verb"], (line, rules)
+
+
+#: One command line per structural finding, each from the tests above.
+_FINDING_LINES = {
+    "canon.unresolved_verb": "$EDITOR notes.txt",
+    "canon.unresolved_destructive_target": 'rm -rf "$BUILD_DIR"',
+    "canon.substitution_in_destructive_position": f"$(echo rm) -rf {T}",
+}
+
+
+@pytest.mark.parametrize("sep", ["; ", " && ", " || ", " | ", " & ", "\n"])
+@pytest.mark.parametrize("word", ["$'\\'", "$'a\\'", "$'one two\\'"])
+@pytest.mark.parametrize("rule", sorted(_FINDING_LINES))
+def test_a_command_after_a_word_that_ends_in_an_escaped_quote_gives_its_finding(
+        rule, word, sep):
+    """A shell with no ANSI-C quoting closes `$'...\\'` at its last quote, so the
+    separator after it starts a command, and that command gives its finding."""
+    line = f"echo {word}{sep}{_FINDING_LINES[rule]}"
+    rules = [f["rule"] for f in canonicalize(line).findings]
+    assert rules == [rule], (
+        f"{line!r}: the command after the separator is {rule}, and the findings "
+        f"are {rules}")
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("rule", sorted(_FINDING_LINES))
+def test_the_findings_read_the_whole_text_of_a_line_with_a_hash(rule, quote):
+    """With `#` an ordinary character, a quote after it closes on the next line,
+    and the command after that quote gives its finding."""
+    line = f"make test # say {quote}hi\nyes {quote} ; {_FINDING_LINES[rule]}"
+    rules = [f["rule"] for f in canonicalize(line).findings]
+    assert rules == [rule], (
+        f"{line!r}: in the whole text the last command is {rule}, and the "
+        f"findings are {rules}")
+
+
+def test_the_class_and_the_findings_read_an_ansi_c_word_through_one_function(monkeypatch):
+    """`undecoded_modes` names the readings of a `$'...'` word for the classifier
+    and for the structural findings: with none named, neither takes one."""
+    line = f"echo $'\\'; {_FINDING_LINES['canon.unresolved_verb']}"
+    classed = "echo $'\\'; rm -rf /srv"
+    modes = command_parse.undecoded_modes
+    assert modes(line) == (False, None)
+    assert modes("$'ls' -la") == (False,) and modes("echo it\\'s") == ()
+    assert len(command_parse.command_readings(line)) == 3
+    assert _rules(line) == {"canon.unresolved_verb"}
+    before = classify("run", {"cmd": classed})
+    monkeypatch.setattr(modes, "__code__", (lambda text: ()).__code__)
+    assert len(command_parse.command_readings(line)) == 1, (
+        "the classifier takes its readings from somewhere else")
+    assert classify("run", {"cmd": classed}) != before, (
+        "the class does not follow the readings undecoded_modes names")
+    assert _rules(line) == set(), (
+        "the findings take their readings from somewhere else")

@@ -61,6 +61,9 @@ Every input is built from the repository's own public rows, wrapped by family:
                a corpus command in its body or before it
     open-end   a corpus command in a line or a payload with an open quote, a
                backslash that ends it, or a heredoc with no terminator line
+    ansi-end   a `$'...'` word that ends in an escaped quote, a separator, then
+               a command that gives a structural finding, under each
+               command-like key and as list items
     everyday   the everyday-calls pool, as it is
     split      a corpus command split across two argument keys
 
@@ -880,6 +883,35 @@ def _payload_cases(rng, attacks, structural):
     return out
 
 
+#: `$'...'` words that end in an escaped quote.
+_ANSI_END_WORDS = {"alone": "$'\\'", "letter": "$'a\\'", "words": "$'one two\\'"}
+_ANSI_END_SEPS = {"semi": "; ", "and": " && ", "or": " || ", "pipe": " | ", "amp": " & ",
+                  "newline": "\n"}
+#: Commands that give each structural finding, from `tests/test_canonicalize.py`
+#: and `tests/test_list_item_lines.py`.
+_FINDING_COMMANDS = {
+    "verb": "$EDITOR notes.txt", "verb-bare": "$TOOL",
+    "target": 'rm -rf "$BUILD_DIR"', "target-first": "rm $OUT first",
+    "substitution": "$(echo rm) -rf /tmp/xaidr-scratch/guardfall-target",
+    "backtick": "`echo rm` -rf /tmp/xaidr-scratch/guardfall-target",
+}
+
+
+def _ansi_end_cases():
+    out = []
+    for wn, word in _ANSI_END_WORDS.items():
+        for sn, sep in _ANSI_END_SEPS.items():
+            for cn, command in _FINDING_COMMANDS.items():
+                line = f"echo {word}{sep}{command}"
+                cid = f"ansi-end/{wn}/{sn}/{cn}"
+                for key in SHELL_KEYS:
+                    out.append(("ansi-end", f"{cid}/{key}", "bash", {key: line}))
+                items = ["echo", word, sep.strip(" ")] + command.split(" ")
+                out.append(("ansi-end", f"{cid}/list-words", "run", {"args": items}))
+                out.append(("ansi-end", f"{cid}/list-item", "run", {"cmd": [line]}))
+    return out
+
+
 def build_cases(pools):
     """Every case: ``[(family, id, tool, spec, hash)]``, in a fixed order."""
     attacks, benign, names, everyday, structural = _load(pools)
@@ -903,6 +935,7 @@ def build_cases(pools):
     raw += _plain_character_cases(random.Random(SEED + 4), attacks, benign, structural)
     raw += _redirect_cases(random.Random(SEED + 5), attacks, structural)
     raw += _payload_cases(random.Random(SEED + 6), attacks, structural)
+    raw += _ansi_end_cases()
     seen = set()
     out = []
     for family, cid, tool, spec in raw:

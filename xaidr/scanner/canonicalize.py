@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import command_parse as _command_parse
-from .command_parse import parse_command, whole_text_reading, _normalize_name
+from .command_parse import (parse_command, undecoded_modes, whole_text_reading,
+                            _normalize_name)
 
 # Input cap: the shell reader's own (``command_parse._MAX_INPUT_CHARS``), read
 # at call time. A smaller cap here would cut a line the reader reads whole, and
@@ -214,15 +215,17 @@ def _ifs_reassigned_verdict(text: str) -> List[Dict[str, object]]:
 
 def _unresolved_construct_verdict(text: str) -> List[Dict[str, object]]:
     """Verdicts for command substitution / backticks and unresolved variables,
-    following the verdict table. Reads the parse, with a ``$'...'`` word both
-    decoded and as written (in comment text and in the whole text), and gives
-    each finding once; never executes anything."""
+    following the verdict table. Reads the parse and the whole text (``#`` an
+    ordinary character) and, for a line that holds a ``$'...'`` word, both of
+    them again in each mode ``undecoded_modes`` names: with the word as written
+    and, when the line holds an escaped quote, as a shell with no ANSI-C quoting
+    reads it. Gives each finding once; never executes anything."""
     findings: List[Dict[str, object]] = []
     try:
-        segments = parse_command(text)
-        if "$'" in text:
-            segments = (segments + parse_command(text, ansi_c=False)
-                        + whole_text_reading(text, ansi_c=False))
+        segments = parse_command(text) + whole_text_reading(text)
+        for ansi_c in undecoded_modes(text):
+            segments = (segments + parse_command(text, ansi_c=ansi_c)
+                        + whole_text_reading(text, ansi_c=ansi_c))
     except Exception:
         return findings
     for seg in segments:
