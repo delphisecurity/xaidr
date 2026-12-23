@@ -48,16 +48,21 @@ def test_an_everyday_value_with_a_quote_is_allowed_with_no_finding(sensor, tool,
     assert classify(tool, args) != ("execute", "critical"), classify(tool, args)
 
 
-@pytest.mark.parametrize("tool,args,path", [
-    ("run_js", {"code": "const msg = `it's ${name}`;\nconsole.log(msg);"}, "code"),
-    ("update_ticket", {"ticket": {"status": {"code": "won't fix"}}}, "ticket.status.code"),
-    ("run", {"args": "echo it's here"}, "args"),
+@pytest.mark.parametrize("tool,args", [
+    ("run_js", {"code": "const msg = `it's ${name}`;\nconsole.log(msg);"}),
+    ("update_ticket", {"ticket": {"status": {"code": "won't fix"}}}),
+    ("run", {"args": "echo it's here"}),
 ])
-def test_a_quote_read_literally_is_recorded_on_the_call_reading(tool, args, path):
-    notes = classify_call_reading(tool, args).notes
-    assert (path, C.SHELL_QUOTES_READ_LITERALLY) in notes, (
-        f"the call reading's notes are {notes}: a value read with its quotes taken "
-        "literally is not recorded, so nothing shows it was not read as the shell reads it")
+def test_a_quote_read_literally_adds_no_note_and_no_finding(sensor, tool, args):
+    reading = classify_call_reading(tool, args)
+    assert tuple(reading._fields) == ("impact_class", "impact_tier", "classes"), (
+        f"the call reading carries {reading._fields}: a value read with its quotes "
+        "taken literally adds a note of its own")
+    assert not hasattr(C, "SHELL_QUOTES_READ_LITERALLY"), (
+        "the classifier still names a reason for a value read with its quotes "
+        "taken literally")
+    r = sensor.scan_tool_call(tool, args)
+    assert r.action == "allowed" and not r.rules, f"{tool} {args}: {r.action} {r.rules}"
 
 
 @pytest.mark.parametrize("key", ["code", "args"])

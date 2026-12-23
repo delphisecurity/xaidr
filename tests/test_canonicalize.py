@@ -172,3 +172,14 @@ def test_decoded_text_is_never_executed():
 @pytest.mark.parametrize("value", ["", "'", '"a" +', "=" * 5000, "A" * 20000, '"x" + ' * 3000])
 def test_string_never_raises(value):
     assert isinstance(_s(value).text, str)
+
+
+@pytest.mark.parametrize("line", [
+    "$'tool' status", "make test ; $'tool' status", "make test # note ; $'tool' status",
+    "make test\t#$(x ;; $'tool' $'status' $'&&' $'tool'",
+])
+def test_an_ansi_c_word_as_written_is_an_unresolved_verb(line):
+    """A `$'word'` verb is read decoded and as written, in comment text and in
+    the whole text; as written it is a variable, and the finding is given once."""
+    rules = [f["rule"] for f in canonicalize(line).findings]
+    assert rules == ["canon.unresolved_verb"], (line, rules)

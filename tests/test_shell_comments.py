@@ -1,10 +1,12 @@
-"""A `#` at the start of a word begins a comment that runs to the end of its line.
+"""A `#` at the start of the line or straight after a plain space, tab or
+newline begins a comment that runs to the end of its line.
 
 The shell does not read quotes inside a comment, so a quote there is not an
-unbalanced quote. The comment's text is still read as words of its segment, and
-it ends at the end of its line: the next line is a command of its own, even when
-the comment ends in a backslash. A `#` inside a word, inside quotes, or in
-`${#var}` does not begin a comment.
+unbalanced quote. The comment's text is still read: its words are words of its
+segment, and each part after a separator is read as a command. It ends at the
+end of its line: the next line is a command of its own, even when the comment
+ends in a backslash. A `#` inside a word, inside quotes, after any other
+character, or inside `${...}`, `$(...)` or backticks does not begin a comment.
 """
 import pytest
 
@@ -48,7 +50,10 @@ def test_a_command_on_the_line_after_a_comment_keeps_its_class(sensor, line):
 
 def test_a_comment_ends_at_its_line_and_its_text_is_still_read(sensor):
     segs = CP.parse_command("rm -rf build/ # ; rm -rf /")
-    assert len(segs) == 1 and "/" in segs[0].args, [(s.name, s.args) for s in segs]
+    assert [s.argv for s in segs] == [["rm", "-rf", "build/", "#"], ["rm", "-rf", "/"]], (
+        f"{[(s.name, s.argv) for s in segs]}: the command after the separator in the "
+        "comment is not read as a command of its own")
+    assert segs[1].commented and not segs[0].commented, [s.commented for s in segs]
     r = sensor.scan_tool_call("bash", {"command": "rm -rf build/ # ; rm -rf /"})
     assert r.action == "blocked", (
         f"a blocking sensor answers {r.action} {r.rules}: the comment's words are not "

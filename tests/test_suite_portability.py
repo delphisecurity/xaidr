@@ -413,6 +413,36 @@ _ALLOWED_PRIVATE_STDLIB = {
     ("scan_paths.py", "sre_constants"): (
         "the 3.10 half of the guarded re._constants import."
     ),
+    ("test_rule_pattern_growth.py", "re._parser"): (
+        "the regex PARSE TREE, for the same reason as scan_paths.py: every text a "
+        "rule pattern matches up to a point where it can read a run is found by "
+        "walking its SubPattern tree (literals, classes, repeats and branches), "
+        "which the compiled Pattern does not expose. Guarded, with `sre_parse` on 3.10."
+    ),
+    ("test_rule_pattern_growth.py", "re._constants"): (
+        "the opcodes the parse tree above is made of. Guarded, with `sre_constants` on 3.10."
+    ),
+    ("test_rule_pattern_growth.py", "sre_parse"): (
+        "the 3.10 half of the guarded re._parser import."
+    ),
+    ("test_rule_pattern_growth.py", "sre_constants"): (
+        "the 3.10 half of the guarded re._constants import."
+    ),
+    ("test_rule_pattern_rewrites.py", "re._parser"): (
+        "the regex PARSE TREE of each rewritten pattern's earlier form: inputs are "
+        "sampled from it (random alternatives, repeat counts and class members), "
+        "which needs the SubPattern tree the compiled Pattern does not expose. "
+        "Guarded, with `sre_parse` on 3.10."
+    ),
+    ("test_rule_pattern_rewrites.py", "re._constants"): (
+        "the opcodes the parse tree above is made of. Guarded, with `sre_constants` on 3.10."
+    ),
+    ("test_rule_pattern_rewrites.py", "sre_parse"): (
+        "the 3.10 half of the guarded re._parser import."
+    ),
+    ("test_rule_pattern_rewrites.py", "sre_constants"): (
+        "the 3.10 half of the guarded re._constants import."
+    ),
 }
 
 

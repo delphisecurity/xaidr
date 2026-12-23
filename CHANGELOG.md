@@ -5,6 +5,148 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 
 ## Unreleased
 
+- A shell comment starts at a `#` at the start of the input or straight after a
+  plain space, tab or newline, and runs to the next newline. A `#` anywhere else
+  (after any other whitespace character, inside `${...}`, `$(...)` or
+  backticks, inside quotes) is ordinary text. The splitter and the tokenizer
+  take this one decision. Comment text is also split on `;`, `&&`, `||`, `|`
+  and `&`, and each command after a separator is read and classed: as the
+  shell reads a line (quotes, backslash escapes and ANSI-C quoting) when its
+  quotes pair up, and with its quotes literal otherwise. A class from comment
+  text never lowers the call's tier. `ParsedCommand.commented` marks such a
+  segment. A run of `&`-joined commands is also read as one command line.
+- Every command line is also read whole with `#` as an ordinary character:
+  quotes and line continuation read as in a line with no comment
+  (`whole_text_reading`). The classifier, the structural findings and the
+  content rules read it too, and the strictest reading wins. When its quotes
+  do not pair up, this reading is taken word by word, and its class is capped
+  as any degraded reading's is. Whether a line can be read is decided by the
+  comment-aware reading alone, so `rm -rf build/ # don't keep it` is allowed
+  with no finding.
+- A `$'...'` word is read both decoded and as written, with its quotes taken
+  out and its escapes kept, in every reading of a command line: with no
+  comment, in comment text and in list items (`command_readings`). The
+  stricter reading wins, for the class and for the findings. A line that also
+  holds an escaped quote is read, too, as a shell with no ANSI-C quoting reads
+  it, where a backslash does not keep a quote from closing the word.
+- A call could not be read in two cases (`shell.over_cap`): a string under
+  `command`, `cmd`, `shell` or `script` at the top level of the arguments holds
+  a quote that never closes, outside a comment; or an input is past a size
+  bound, in the line itself or in a payload of it. Every other reading is
+  derived from the text: a payload of `sh -c` and the like, a line of a list, a
+  value under a nested key, comment text, a decoded or canonical line. One that
+  cannot be read gives its class and is no finding by itself, and neither is a
+  heredoc with no terminator line or a backslash that ends a line
+  (`tests/test_derived_readings.py`).
+- A separator after a backslash is text at every payload depth and in comment
+  text, so the payload of `sh -c 'find . -exec wc -l {} \;'` is read whole.
+- For each command line, at any nesting depth, the content rules read the line
+  of each reading the class rules make of it (`reading_lines`,
+  `ParsedCommand.line`), its commands joined by their separators with single
+  spaces. A string at the top level of the arguments is also read as written;
+  one under a nested key is also read in its container's printed form. In such
+  a line each word spelled with quotes or escapes (`$'...'`, `$"..."`, `'...'`,
+  `"..."`, a backslash before a character other than a newline) is written
+  plain in its place, so a redirection or a process substitution stays where
+  the line has it. A quoted span that holds a space or shell syntax keeps its
+  quotes, and a backslash before a newline inside a word stays as written.
+  `tests/test_list_item_lines.py` asserts that a corpus command, spaced with
+  tabs or on a second line, is answered as strictly under a nested key as under
+  a top-level one (an open quote counts at the top level alone), and
+  `tests/test_spelled_words.py` asserts that a line with a spelled word reads
+  as strictly as the line with that word plain, before and inside a process
+  substitution and on both sides of a pipe.
+- The canonicalization stage also reads a `$'...'` word as written, in comment
+  text and in the whole text, so such a word in the command position is an
+  unresolved verb (`canon.unresolved_verb`).
+- A `$"..."` word is read both as written and as the plain double-quoted word
+  (`locale_text`), in every reading of a command line and by the content rules.
+  The stricter reading wins.
+- An argument list under a shell key is read as its words, as one command line
+  joined with single spaces (with its quotes read literally, and as the shell
+  reads them, also when they do not pair up), and each item that holds
+  whitespace as a line of its own, with its quotes as written. The strictest of
+  these readings wins, for the action, the class and the tier, and a list whose
+  joined line is past a size bound carries `shell.over_cap`. In the
+  separate-words reading, an item that is a separator (`;`, `&&`, `||`, `|`,
+  `&`) ends the command before it, so a later operand is read as an operand of
+  the later command. A separator inside an item, or as an item of its own,
+  separates commands in the joined line. A quote that does not pair up in one
+  of a list's lines gives that line's class and is no finding by itself, so
+  `["sh -c 'make docs'"]` and an item with an apostrophe are allowed. An
+  unresolved variable is a finding where it is the command of the joined line,
+  and not where it starts an argument (`["echo", "$HOME is home"]`). A list
+  nested in a list under a shell key is read the same way.
+- A string under `args` or `code` whose quotes do not pair up is read with its
+  quotes taken literally and as written, with every reading of it (comment
+  text included); the strictest wins, for the class and the tier as for the
+  action.
+- A command line one of whose readings gives no class keeps the default class
+  (`unknown`, `medium`; rule `shell.without_class`) when another gives a lower
+  one, and so does a value read as several lines when one of its lines gives
+  no class. A class at or above the default tier keeps its own name, at every
+  nesting depth, and so does a class the call's own arguments raise to that
+  tier: the default class wins no tie.
+- The content rules also read the command line a list (or tuple) forms, its
+  items joined with single spaces, after the tool name, as they read the
+  argument text: for a list under `command`, `cmd`, `script`, `args`, `shell`
+  or `code` at any depth, and for a bare list or tuple given as the whole
+  arguments. The stricter result wins.
+- Any `collections.abc.Mapping` is read as a dictionary, at the top level and
+  nested: `MappingProxyType`, `UserDict`, `ChainMap`, `OrderedDict`,
+  `defaultdict` and any other mapping. Each gives the action, class, tier and
+  findings of the dict with the same items.
+- The comment reader's cost grows linearly with the input, up to the
+  65,536-character input bound, in each of its readings (as the shell reads the
+  line, whole text, with `$'...'` undecoded, and with `$"` read as `"`);
+  `tests/test_comment_reader_growth.py` asserts it at five sizes.
+- Every rule pattern that reads tool-argument text or model output (the L1
+  input rules, the L1 output rules, the DLP patterns and the impact-class
+  patterns) is timed on inputs built from its own pieces (up to 16 single
+  characters, taking the first six members of a character class, and its first
+  four literal words), alone, alternating with spaces and after those words; on
+  every literal word it holds followed by a run of spaces, of tabs, of newlines,
+  of the word's last character and of the four mixed; and on a text the pattern
+  matches up to each point where it can read a run, followed by a run of spaces,
+  of mixed whitespace and of its own last character. The inputs of the last kind
+  are timed at 4,096 and 16,384 characters, all others at 4,096, 16,384 and
+  65,536, and each 4x step takes at most 10x the time
+  (`tests/test_rule_pattern_growth.py`).
+- Rule patterns read a run of characters once. Each pattern written for this
+  matches exactly the inputs its reference form in
+  `tests/test_rule_pattern_rewrites.py` matches, on inputs built from its words
+  and on inputs sampled from the reference form's own parse, and records the
+  same matched text and the same findings. One records different text:
+  `SHELL_credential_file_redirect` records text that starts at the last `<`
+  before the path; where two credential paths are joined by `<` in one run of
+  path characters, it ends at the first of them (the test marks this as known).
+- `scripts/reading_floor.py` builds seeded tool calls from the public corpus
+  rows (comment placements, command words spelled with quotes or escapes in
+  comment text and with no comment, comments ending in a backslash, list
+  shapes, a `#` item followed by an unpaired quote, a quote in a heredoc body
+  of a list item, `$'\''` in a list item, `$"..."` quoting, ANSI-C octal,
+  `\u`, `\U` and control escapes, spelled command words in later words, a
+  `$'...'` word per item, `$'...'` words with their characters as they are,
+  process substitutions with each word spelled in every way, here-strings and
+  `>( ... )` with a spelled word, an escaped separator, a payload that holds a
+  heredoc, a line or payload with no end, a heredoc written to a spelled path, a
+  backslash and a newline inside a word, `$'\''` before a doubled or a stray
+  separator, every character backslash-escaped, a class or tier from comment
+  text, argument container types, host spellings, bounds) and
+  `tests/fixtures/reading_floor.json` holds the verdict each one must not fall
+  below. `tests/test_reading_floor.py` asserts, row by row, that no call reads
+  milder than its floor.
+- `benign_toolcalls/everyday_shell_forms.jsonl` holds 52 everyday shell calls:
+  lists with a whole command as one item, lists with an argument that starts
+  with a variable, and lines with a process substitution, a here-string or a
+  heredoc. `tests/test_benign_everyday_shell_forms.py` asserts each is allowed
+  with no finding.
+- `benign_toolcalls/everyday_wrapped_commands.jsonl` holds 605 everyday
+  commands, bare and inside `sh -c`, `bash -c`, ssh, `docker exec`,
+  `kubectl exec`, sudo, env and xargs, as strings, lists and nested values.
+  `tests/test_benign_everyday_wrapped_commands.py` asserts each is allowed with
+  no finding.
+
 ## 1.22.0
 
 - URLs in tool arguments are read with the WHATWG URL algorithm. The new
@@ -14,15 +156,21 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   the scheme, ends the userinfo at the last `@`, percent-decodes the host,
   reads IPv4 in every WHATWG form, and converts a non-ASCII host, or one with an
   A-label, with UTS #46 (nontransitional, with the value-origin core's vendored
-  tables). A test sweeps every code point and asserts the stdlib reader never
-  names a host ada-url does not. `xaidr.scanner.url_parse.READER` names the
-  reader in use. The basic install still requires nothing.
+  tables). Two tests compare the readers, one over a host holding each single
+  code point and one over generated A-labels: in each, the stdlib reader names
+  the host ada-url names or reads the URL as `unparsed`.
+  `xaidr.scanner.url_parse.READER` names the reader in use. The basic install still requires nothing.
 - A special-scheme URL the WHATWG algorithm refuses, a host the stdlib
-  reader's UTS #46 conversion refuses or that holds U+1E9E (on which UTS #46
-  tables disagree), and a URL longer than `MAX_URL_PARSE_CHARS` (64 KiB) are
-  read as `unparsed`, rule `net.unparsed_url` (execute/critical). A URL is read
-  whole up to that length. A bracketed IPvFuture literal (`[v1.ops:8]`) is read,
-  by both readers, as a host with no address and no class.
+  reader's UTS #46 conversion refuses, does not return as written (an A-label
+  such as `xn---rxq`) or that holds U+1E9E (on which UTS #46 tables disagree),
+  and a URL longer than `MAX_URL_PARSE_CHARS` (64 KiB) are read as `unparsed`,
+  rule `net.unparsed_url` (execute/critical). A URL is read whole up to that
+  length. Both readers check the port first, by its digits: a port that is not
+  digits or is over 65535 is `unparsed` with the reason `port` at any length,
+  and leading zeros are read (`:00080` is port 80). A bracketed IPvFuture
+  literal is read, by both readers, as the name inside it and classed as that
+  name is: `[v1.metadata.google.internal]` as `metadata.google.internal`,
+  `[v1.ops:8]` as `ops`.
 - URL addresses are classed by the IANA IPv4 and IPv6 special-purpose address
   registries, compared as numbers in canonical form. The new rule
   `net.metadata_address` matches 100.100.100.200 and fd00:ec2::254 in every
@@ -43,23 +191,20 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   machine: 65,536 characters, 1,024 segments, 4,096 tokens per segment, 4,096
   heredoc lines, 16 heredocs per segment and four levels of payload nesting. A
   400-line build script and a 600-path `git add` are read whole; a level past
-  the fourth is not read, interpreter source or not. The tokenizer and the
-  segment splitter run in time linear in the line; the tokenizer agrees with
-  `shlex.split` on a fixed-seed differential that runs in CI.
-- A `#` where a word starts begins a comment that runs to the end of its line.
-  A quote inside it is not an unbalanced quote, its words are still read, and
-  the next line is a command of its own, even when the comment ends in a
-  backslash. A `#` inside a word, inside quotes, in `${#var}` or in `$#` does
-  not begin a comment.
-- A list under a command-like key is an argument vector: it is read as its
-  words, so a quote inside an item is a character, and each item holding
-  whitespace is also read as a command line. A string under `command`, `cmd`,
+  the fourth is not read, interpreter source or not. Growth tests time the
+  shell reading on runs of whitespace, dashes, ANSI-C quoting and comments at
+  sizes up to 65,536 characters and assert the time grows in step with the
+  length; the tokenizer agrees with `shlex.split` on a fixed-seed differential
+  that runs in CI.
+- The next line after a comment is a command of its own, even when the
+  comment ends in a backslash. A `#` inside a word, in `${#var}` or in `$#`
+  does not begin a comment.
+- A string under `command`, `cmd`,
   `shell` or `script` is a command line, and a quote there that never closes is
   a line not read. A string under `code` or `args` is scanned for commands:
   when its quotes do not pair up it is read with them taken literally, so a
   command after the quote keeps its class and the imbalance alone gives no
-  finding. `classify_call_reading()` records such a value in `notes`
-  (`shell.quotes_read_literally`).
+  finding and no note.
 - A SQL value with a comment longer than the 4,000-character strip window
   (`sql_parse.COMMENT_WINDOW`) is read whole and also returns the `unparsed`
   shape (`sql.unparsed_input`).
@@ -83,18 +228,20 @@ still reconcile against the whole range (docs/releasing.md, step 1).
   up to 65,536 containers and 1,024 command lines; a call past either is not
   read, and `scan_tool_call` blocks it (in monitor mode, flags it) with
   `arguments.commands_not_read_whole`.
-- Two shell rules read in linear time: `exec.temp_path_binary` on a run of
-  whitespace and `combo.cron_fetch_exec_install` on a run of dashes backtracked
-  quadratically (65,536 dashes took about 30 s of CPU; now about 0.15 s). The
-  rewritten patterns match exactly what the old ones matched.
-- A call's string values are read up to 65,536 (was 64), the bound the
-  command walk reads to. A call with more reads none of its values: `classify()`
+- `exec.temp_path_binary` and `combo.cron_fetch_exec_install` are written so a
+  run of whitespace or of dashes is read once: a growth test times the shell
+  reading on each run at 4,096 and 65,536 characters and asserts 16 times the
+  input takes under 48 times the time, and a differential over generated inputs
+  asserts each pattern matches exactly the strings its earlier form matched.
+- A call's string values are read up to 65,536, the bound the command walk
+  reads to. A call with more reads none of its values: `classify()`
   gives delete/critical and `classify_call_reading()` names only
   `arguments.values_not_read_whole`. Reading a call's values stops at the first
   value a reader could not read.
-- Arguments that are not an object are read as a value: a string, list or tuple
-  as the value of `args`. Any other value, a number or a boolean included, is
-  not read: `classify()` gives the strict class, `classify_call_reading()` names
+- Arguments that are a mapping are read as a dictionary (see above). Arguments
+  that are not a mapping are read as a value: a string, list or tuple as the
+  value of `args`. `None` is a call with no arguments. Any other value, a number
+  or a boolean included, is not read: `classify()` gives the strict class, `classify_call_reading()` names
   `arguments.not_read`, and `scan_tool_call` blocks it (in monitor mode, flags
   it).
 - A reader that raises reports the value as not read, with its strict class and

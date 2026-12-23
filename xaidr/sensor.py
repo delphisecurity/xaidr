@@ -41,6 +41,7 @@ from .authz.classifier import (
     classify_sql_findings as _sql_findings,
     classify_url_findings as _url_findings,
     extract_shell_commands as _extract_shell_commands,
+    list_command_lines as _list_command_lines,
     extract_sql as _extract_sql,
     extract_sql_all as _extract_sql_all,
     extract_url as _extract_url,
@@ -51,6 +52,7 @@ from .authz.classifier import (
     ARGUMENTS_NOT_READ as _ARGUMENTS_NOT_READ,
     COMMANDS_NOT_READ_WHOLE as _COMMANDS_NOT_READ_WHOLE,
     commands_read_whole as _commands_read_whole,
+    read_as as _read_as,
     ARGUMENTS_TOO_DEEP as _ARGUMENTS_TOO_DEEP,
     NOT_READ as _NOT_READ,
     read_arguments as _read_arguments,
@@ -79,7 +81,8 @@ from .value_origin import _ledger as _vo_ledger  # noqa: F401  (the input batch,
 from .value_origin._designations import source_matches as _vo_source_matches
 from .reporters import Reporter, safe_fault
 from .scanner.a2a_structural import A2AStructuralValidator, A2AIdTracker
-from .scanner.command_parse import reconstruct as _reconstruct_command
+from .scanner.command_parse import reading_lines as _reading_lines
+from .scanner.canonicalize import UNRESOLVED_VARIABLE_RULES as _UNRESOLVED_VARIABLE_RULES
 from .scanner.canonicalize import canonicalize as _canonicalize
 from .scanner.privilege_action import scan_privileged_action as _privilege_findings
 from .scanner.resource_bound import scan_resource_bounds as _resource_findings
@@ -2961,6 +2964,19 @@ class DelphiSensor:
             for t in _scan_l1(residue[:_L1_MAX_SCAN_CHARS]).threats
         )
 
+    @staticmethod
+    def _reading_texts(tool_name: str, command: str, scanned: str = "") -> list:
+        """The texts the content rules read for one command line, each once: for
+        every reading of it (`reading_lines`), the line after the tool name, and
+        the canonical line where it differs. ``scanned`` is a line already read."""
+        out = []
+        for line, canonical in _reading_lines(command):
+            if line and line != scanned:
+                out.append(f"{tool_name} {line}")
+            if canonical and canonical not in (line, scanned):
+                out.append(canonical)
+        return list(dict.fromkeys(out))
+
     def _scan_tool_call_impl(
         self,
         tool_name: str,
@@ -3064,6 +3080,26 @@ class DelphiSensor:
                                 and _t.rule not in _seen_rules):
                             _seen_rules.add(_t.rule)
                             danger.append(_t)
+            # LIST LINES. A list (or tuple) under a command-like key, and a bare
+            # list given as the whole arguments (read as `args`), reaches the text
+            # above as its printed form, `['ps', 'aux', '|', ...]`. The content
+            # rules also read the one command line its items form, joined with
+            # single spaces, as they read the argument text: after the tool name,
+            # through the same normalizer and windows. Additive and deduped by
+            # rule, so the stricter reading wins.
+            _seen_rules = {t.rule for t in danger}
+            _list_lines = _list_command_lines(arguments or {})
+            for _line in _list_lines:
+                _line = f"{tool_name} {_line}"
+                for _view in dict.fromkeys(
+                        (self._arg_normalizer().normalize(_line), _line)):
+                    for _idx, _win, _end in _iter_scan_windows(
+                            _view, _arg_scan_start, report=_arg_backstop):
+                        for _t in _scan_l1(_win).threats:
+                            if (_t.category in _TOOL_ARG_KEEP_CATEGORIES
+                                    and _t.rule not in _seen_rules):
+                                _seen_rules.add(_t.rule)
+                                danger.append(_t)
             # STRUCTURAL RE-SCAN. Everything above regexed the argument STRING, so
             # it matches famous spellings rather than behaviour: `rm -rf /` and
             # `r''m -r''f /` — the same command, quote-split — read differently
@@ -3083,15 +3119,27 @@ class DelphiSensor:
             # over prose would strip the quotes that mark a command as quoted.
             # EVERY command line in the call is read: each value under a
             # SHELL_ARG_KEYS key, at any depth, as classification reads them.
+            # The command lines the content rules have read by now, as written.
+            # A string under a nested key is in the text above only as the
+            # printed form of its container, so its own line is read below.
+            _lines_read = set(_list_lines)
+            _lines_read.update(v for v in (arguments or {}).values() if isinstance(v, str))
             for shell_command in _extract_shell_commands(arguments or {}):
-                rebuilt = _reconstruct_command(shell_command)
-                if rebuilt and rebuilt != shell_command:
-                    rebuilt = self._arg_normalizer().normalize(rebuilt)
-                    danger.extend(
-                        t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
-                        if t.category in _TOOL_ARG_KEEP_CATEGORIES
-                        and t.rule not in {x.rule for x in danger}
-                    )
+                # The text of every reading the classifier makes of the line
+                # (`reading_lines`): each spelled word written plain in its
+                # place, and the canonical reconstruction.
+                # The line in its place is read after the tool name, as the
+                # argument text is.
+                for rebuilt in self._reading_texts(
+                        tool_name, shell_command,
+                        shell_command if shell_command in _lines_read else ""):
+                    if rebuilt:
+                        rebuilt = self._arg_normalizer().normalize(rebuilt)
+                        danger.extend(
+                            t for t in _scan_l1(rebuilt[:_L1_MAX_SCAN_CHARS]).threats
+                            if t.category in _TOOL_ARG_KEEP_CATEGORIES
+                            and t.rule not in {x.rule for x in danger}
+                        )
                 # STRUCTURAL findings from the impact-class ruleset. Everything
                 # above — raw string and reconstruction alike — is still a REGEX
                 # over text, so it recognises spellings. These findings come from
@@ -3122,14 +3170,15 @@ class DelphiSensor:
                 # raise a verdict; keyed by language so SQL and URL reuse the seam.
                 canonical = _canonicalize(shell_command, "shell")
                 if canonical.text and canonical.text != shell_command:
-                    canon_rebuilt = _reconstruct_command(canonical.text) or canonical.text
-                    canon_rebuilt = self._arg_normalizer().normalize(canon_rebuilt)
-                    danger.extend(
-                        t for t in _scan_l1(canon_rebuilt[:_L1_MAX_SCAN_CHARS]).threats
-                        if t.category in _TOOL_ARG_KEEP_CATEGORIES
-                        and t.rule not in {x.rule for x in danger}
-                    )
-                    for f in _command_findings(canonical.text):
+                    for canon_rebuilt in self._reading_texts(
+                            tool_name, canonical.text) or [canonical.text]:
+                        canon_rebuilt = self._arg_normalizer().normalize(canon_rebuilt)
+                        danger.extend(
+                            t for t in _scan_l1(canon_rebuilt[:_L1_MAX_SCAN_CHARS]).threats
+                            if t.category in _TOOL_ARG_KEEP_CATEGORIES
+                            and t.rule not in {x.rule for x in danger}
+                        )
+                    for f in _command_findings(_read_as(shell_command, canonical.text)):
                         if f["rule"] in {x.rule for x in danger}:
                             continue
                         danger.append(_StructuralThreat(
@@ -3140,8 +3189,14 @@ class DelphiSensor:
                 # verb/target, in-line IFS reassignment → flag). Block-tier
                 # findings carry an enforcing category; flag-tier carry
                 # `shell_unresolved`, which never blocks on its own.
+                # A line built from a list, such as one item on its own, starts
+                # with a word that can be an argument: an unresolved variable
+                # there is reported from the value's own line only.
                 for f in canonical.findings:
                     if f["rule"] in {x.rule for x in danger}:
+                        continue
+                    if (f["rule"] in _UNRESOLVED_VARIABLE_RULES
+                            and not getattr(shell_command, "written", True)):
                         continue
                     danger.append(_StructuralThreat(
                         rule=f["rule"], category=f["category"], score=f["score"]

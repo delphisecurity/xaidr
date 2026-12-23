@@ -300,7 +300,10 @@ def _segment_matches(block: dict, seg) -> bool:
     raw_pattern = block.get("raw_pattern")
     if raw_pattern is not None:
         matched_anything = True
-        if not raw_pattern.search(seg.raw or ""):
+        # The text as written, and with each spelled word written plain: the
+        # line the content rules read.
+        if not raw_pattern.search(seg.raw or "") and \
+                not raw_pattern.search(seg.line):
             return False
 
     return matched_anything
@@ -330,6 +333,10 @@ def _better(a: Optional[tuple], b: Optional[tuple]) -> Optional[tuple]:
         return b
     if ta > tb:
         return a
+    # The default class says only that a reading gave no class: a named class at
+    # the same tier wins.
+    if (a[2] == COMMAND_WITHOUT_CLASS) != (b[2] == COMMAND_WITHOUT_CLASS):
+        return b if a[2] == COMMAND_WITHOUT_CLASS else a
     pa = _CLASS_PRECEDENCE.index(a[0]) if a[0] in _CLASS_PRECEDENCE else 99
     pb = _CLASS_PRECEDENCE.index(b[0]) if b[0] in _CLASS_PRECEDENCE else 99
     return b if pb < pa else a          # equal tier+class -> earliest (a) wins
@@ -341,10 +348,34 @@ def _over_cap_rule() -> dict:
     return entry if isinstance(entry, dict) and entry.get("id") else _OVER_CAP_DEFAULT
 
 
-def _is_over_cap(seg) -> bool:
-    """A segment the parser did not read whole, and not interpreter source."""
-    return bool(seg.parse_degraded) and "interpreter" not in (
-        getattr(seg, "degraded_reasons", None) or ())
+def _is_over_cap(seg, line, alternative: bool = False) -> bool:
+    """True when ``seg``, a segment of a reading of ``line``, says the call
+    could not be read. That is so in two cases, and never for interpreter source:
+
+    * the value's own line is past a size bound (``BOUND_REASONS``), at any
+      payload depth;
+    * the text as given, a string under a ``SHELL_LINE_KEYS`` key at the top
+      level of the call (any ``line`` that is not a ``ReadingLine``), holds a
+      quote that never closes, in the line itself and not in a payload.
+
+    Every other reading is derived from the text: an ``alternative`` one
+    (``command_readings``), a payload, a line built from a list, a nested value,
+    a canonical line. A segment of one that cannot be read is read word by word
+    for its class, and says nothing about the call by itself. A segment
+    returned because the reader raised is a fault, and always counts."""
+    from ..scanner.command_parse import BOUND_REASONS, READER_RAISED
+
+    reasons = getattr(seg, "degraded_reasons", None) or ()
+    if not seg.parse_degraded or "interpreter" in reasons:
+        return False
+    if READER_RAISED in reasons:
+        return True
+    if alternative or not getattr(line, "written", True):
+        return False
+    if not BOUND_REASONS.isdisjoint(reasons):
+        return True
+    return ("quote" in reasons and not isinstance(line, ReadingLine)
+            and not getattr(seg, "depth", 0))
 
 
 # ── what a reader could not read ─────────────────────────────────────────────
@@ -371,18 +402,106 @@ NOT_READ = object()
 
 
 def read_arguments(arguments):
-    """The arguments as the readers read them. ``None`` (a call with no
-    arguments) and an object (``Mapping``) are read as they are. A string, list
-    or tuple is read as the value of an ``args`` key, so a command passed as the
-    whole arguments value is read as one. Anything else, a number and a boolean
-    included, returns ``NOT_READ``: a call no reader reads, which is never let
-    through as read (Ani, 10 Dec 2026, answer 28: "A number, boolean or null as
-    arguments blocks in both engines"). Never raises."""
-    if arguments is None or isinstance(arguments, Mapping):
-        return arguments
+    """The arguments as the readers read them. ``None`` is a call with no
+    arguments. Any ``Mapping`` is read as a dictionary, at the top level and at
+    every depth (:func:`as_dicts`). A string, list or tuple is read as the value
+    of an ``args`` key, so a command passed as the whole arguments value is read
+    as one. Anything else, a number and a boolean included, returns
+    ``NOT_READ``: a call no reader reads, which is never let through as read.
+    Never raises."""
+    if arguments is None:
+        return None
+    if isinstance(arguments, Mapping):
+        return as_dicts(arguments)
     if isinstance(arguments, (str, list, tuple)):
-        return {"args": arguments}
+        return {"args": as_dicts(arguments)}
     return NOT_READ
+
+
+def as_dicts(value):
+    """``value`` with every ``Mapping`` in it, at the top level and nested in
+    dictionaries, lists and tuples, read as a ``dict``. Returns ``value`` itself
+    when it holds no ``Mapping`` that is not a ``dict``. Iterative; containers
+    deeper than ``MAX_ARGUMENT_DEPTH + 1`` are left as they are, since a call
+    with a container that deep is not read (:func:`arguments_too_deep`)."""
+    if not _holds_other_mapping(value):
+        return value
+    root: list = [None]
+    stack = [(value, root, 0, 1)]
+    while stack:
+        node, parent, slot, depth = stack.pop()
+        if depth > MAX_ARGUMENT_DEPTH + 1 or not isinstance(node, (Mapping, list, tuple)):
+            parent[slot] = node
+            continue
+        if isinstance(node, Mapping):
+            keys = list(node.keys())
+            vals = [None] * len(keys)
+            for k, key in enumerate(keys):
+                stack.append((node[key], vals, k, depth + 1))
+            parent[slot] = _Rebuild(dict, keys, vals)
+        else:
+            vals = [None] * len(node)
+            for k, child in enumerate(node):
+                stack.append((child, vals, k, depth + 1))
+            parent[slot] = _Rebuild(type(node) if type(node) in (list, tuple) else list,
+                                    None, vals)
+    return _finish(root[0])
+
+
+class _Rebuild:
+    """A container ``as_dicts`` has read but not yet put together."""
+
+    __slots__ = ("kind", "keys", "vals")
+
+    def __init__(self, kind, keys, vals):
+        self.kind, self.keys, self.vals = kind, keys, vals
+
+
+def _finish(node):
+    """Put together the containers ``as_dicts`` read, iteratively."""
+    if not isinstance(node, _Rebuild):
+        return node
+    out: list = [None]
+    stack = [(node, out, 0, False)]
+    while stack:
+        item, parent, slot, ready = stack.pop()
+        if not isinstance(item, _Rebuild):
+            parent[slot] = item
+            continue
+        if ready:
+            vals = item.vals
+            if item.kind is dict:
+                parent[slot] = dict(zip(item.keys, vals))
+            else:
+                parent[slot] = item.kind(vals)
+            continue
+        stack.append((item, parent, slot, True))
+        for k, child in enumerate(item.vals):
+            stack.append((child, item.vals, k, False))
+    return out[0]
+
+
+def _holds_other_mapping(value) -> bool:
+    """True when a ``Mapping`` that is not a ``dict`` itself (a ``dict``
+    subclass such as ``OrderedDict`` or ``defaultdict`` included) sits in
+    ``value`` within ``MAX_ARGUMENT_DEPTH + 1`` levels. Iterative."""
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_ARGUMENT_DEPTH + 1:
+            continue
+        if isinstance(node, Mapping):
+            if type(node) is not dict:
+                return True
+            children = node.values()
+        elif isinstance(node, (list, tuple)):
+            children = node
+        else:
+            continue
+        for child in children:
+            if isinstance(child, (Mapping, list, tuple)):
+                stack.append((child, depth + 1))
+    return False
 
 
 def arguments_too_deep(arguments) -> bool:
@@ -462,6 +581,89 @@ def classify_command(command: str) -> Optional[tuple]:
     return (found[0], found[1]) if found else None
 
 
+#: The reason a command line's reading carries the default class: the reading
+#: has segments and gives no class, so what the line does is unknown.
+COMMAND_WITHOUT_CLASS = "shell.without_class"
+
+
+def _raised_to_default(found: tuple) -> tuple:
+    """``found``, or the default class when ``found``'s tier is below it. A
+    class at or above the default tier keeps its own name. The default class
+    returned here carries ``found`` as a fourth item, so a call whose arguments
+    raise ``found`` to the default tier keeps its name (``_classify_impl``)."""
+    default = _default_detail()
+    if _TIER_ORDER.get(found[1], -1) < _TIER_ORDER.get(default[1], -1):
+        return default + (found,)
+    return found
+
+
+def _default_detail() -> tuple:
+    default = _RULESET.get("default") or _FALLBACK_DEFAULT
+    return (default.get("impact_class", "unknown"), default.get("impact_tier", "medium"),
+            COMMAND_WITHOUT_CLASS)
+
+
+def _classify_segments(segments, line, alternative: bool = False,
+                       floor_applies: bool = True) -> Optional[tuple]:
+    """``(impact_class, impact_tier, rule_id)`` for one reading of ``line``, its
+    parsed ``segments``, or ``None``. With ``alternative``, the segments are a
+    second reading of the line (``command_readings``): a class from it
+    counts only when it is at least the class the call has with no command
+    class, as a class from comment text does. With ``floor_applies`` False,
+    every class counts: ``None`` then means the reading gives no class."""
+    best_clean: Optional[tuple] = None      # from non-degraded segments
+    best_any: Optional[tuple] = None
+    over = _over_cap_rule()
+    # Comment text is read both ways, and the stricter reading wins: a
+    # class from a segment of comment text counts when it is at least the
+    # class the call has with no command class.
+    floor = _TIER_ORDER.get(
+        (_RULESET.get("default") or _FALLBACK_DEFAULT).get("impact_tier", "medium"), 1)
+    for seg in segments:
+        if _is_over_cap(seg, line, alternative):
+            strict = (_detail(_shell_raised()) if _raised_reason(seg) else
+                      (over.get("impact_class", "execute"),
+                       over.get("impact_tier", "critical"), over.get("id")))
+            best_any = _better(best_any, strict)
+            best_clean = _better(best_clean, strict)
+        found = _classify_segment(seg)
+        if found is None:
+            continue
+        if floor_applies and (alternative or getattr(seg, "commented", False)) and \
+                _TIER_ORDER.get(found[1], -1) < floor:
+            continue
+        best_any = _better(best_any, found)
+        if not seg.parse_degraded:
+            best_clean = _better(best_clean, found)
+
+    # Cross-segment combinations (curl|bash, env|grep token): neither half
+    # alone carries the finding, the relationship between them does.
+    for combo in (_RULESET.get("command_classifiers") or {}).get("combinations") or []:
+        when, and_ = combo.get("when_any"), combo.get("and_any")
+        if not isinstance(when, dict) or not isinstance(and_, dict):
+            continue
+        if any(_segment_matches(when, s) for s in segments) and \
+           any(_segment_matches(and_, s) for s in segments):
+            found = (combo.get("impact_class", "unknown"),
+                     combo.get("impact_tier", "medium"), combo.get("id"))
+            if floor_applies and alternative and _TIER_ORDER.get(found[1], -1) < floor:
+                continue
+            best_any = _better(best_any, found)
+            if any(not s.parse_degraded for s in segments):
+                best_clean = _better(best_clean, found)
+
+    if best_any is None:
+        return None
+
+    # A non-shell interpreter's payload may name a class but may not alone
+    # justify critical.
+    if best_any[1] == "critical" and (
+        best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
+    ):
+        return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
+    return (best_any[0], best_any[1], best_any[2])
+
+
 def _classify_command_detail(command: str) -> Optional[tuple]:
     """``(impact_class, impact_tier, rule_id)`` for a shell command line.
 
@@ -473,53 +675,28 @@ def _classify_command_detail(command: str) -> Optional[tuple]:
     class with the rule id ``SHELL_READER_RAISED``.
     """
     try:
-        from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import command_readings
 
-        segments = parse_command(command)
-        if not segments:
+        readings = command_readings(command)
+        if not readings[0][0]:
             return None
-
-        best_clean: Optional[tuple] = None      # from non-degraded segments
-        best_any: Optional[tuple] = None
-        over = _over_cap_rule()
-        for seg in segments:
-            if _is_over_cap(seg):
-                strict = (_detail(_shell_raised()) if _raised_reason(seg) else
-                          (over.get("impact_class", "execute"),
-                           over.get("impact_tier", "critical"), over.get("id")))
-                best_any = _better(best_any, strict)
-                best_clean = _better(best_clean, strict)
-            found = _classify_segment(seg)
-            if found is None:
-                continue
-            best_any = _better(best_any, found)
-            if not seg.parse_degraded:
-                best_clean = _better(best_clean, found)
-
-        # Cross-segment combinations (curl|bash, env|grep token): neither half
-        # alone carries the finding, the relationship between them does.
-        for combo in (_RULESET.get("command_classifiers") or {}).get("combinations") or []:
-            when, and_ = combo.get("when_any"), combo.get("and_any")
-            if not isinstance(when, dict) or not isinstance(and_, dict):
-                continue
-            if any(_segment_matches(when, s) for s in segments) and \
-               any(_segment_matches(and_, s) for s in segments):
-                found = (combo.get("impact_class", "unknown"),
-                         combo.get("impact_tier", "medium"), combo.get("id"))
-                best_any = _better(best_any, found)
-                if any(not s.parse_degraded for s in segments):
-                    best_clean = _better(best_clean, found)
-
-        if best_any is None:
-            return None
-
-        # A non-shell interpreter's payload may name a class but may not alone
-        # justify critical.
-        if best_any[1] == "critical" and (
-            best_clean is None or _TIER_ORDER.get(best_clean[1], -1) < 3
-        ):
-            return (best_any[0], _DEGRADED_TIER_CAP, best_any[2])
-        return (best_any[0], best_any[1], best_any[2])
+        # Every reading of the line: as the shell reads it, the whole text with
+        # `#` an ordinary character, each with a `$'...'` word undecoded and
+        # each with `$"..."` read as `"..."`. An alternative reading adds a
+        # class only at or above the class the call has with no command class,
+        # so it can only raise one. A reading that gives no class at all does
+        # not say what the line does: the line keeps the default class too.
+        every = getattr(command, "alternative", False)
+        found, without = None, False
+        for segments, alternative in readings:
+            if segments:
+                over = alternative or every
+                found = _better(found, _classify_segments(segments, command, over))
+                without = without or _classify_segments(
+                    segments, command, over, floor_applies=False) is None
+        if found is not None and without:
+            found = _raised_to_default(found)
+        return found
     except Exception:
         # The reader raised: the line is not read, so it gets the strict class.
         if isinstance(command, str) and command.strip():
@@ -549,19 +726,21 @@ def classify_command_findings(command: str) -> list:
     * a segment of a non-shell interpreter's payload never produces a finding.
       Python/Perl source shell-tokenized into pseudo-names is an approximation;
       it may contribute a CLASS but must not, on its own, block a call.
-    * any other segment the parser did not read whole produces the
-      ``shell.over_cap`` finding (``command_classifiers.aggregation.over_cap``)
-      and no other: what it did not read may be anything. A segment the parser
-      returned because it raised produces ``SHELL_READER_RAISED`` instead.
+    * a segment that says the call could not be read (``_is_over_cap``)
+      produces the ``shell.over_cap`` finding
+      (``command_classifiers.aggregation.over_cap``) and no other: what it did
+      not read may be anything. A segment the parser returned because it raised
+      produces ``SHELL_READER_RAISED`` instead. Any other segment not read whole
+      gives its class and no finding here; the content rules read its text.
 
     Never raises: a fault on a non-empty line returns the ``SHELL_READER_RAISED``
     finding.
     """
     try:
-        from ..scanner.command_parse import parse_command
+        from ..scanner.command_parse import command_readings
 
-        segments = parse_command(command)
-        if not segments:
+        readings = command_readings(command)
+        if not readings[0][0]:
             return []
 
         cc = _RULESET.get("command_classifiers") or {}
@@ -583,26 +762,29 @@ def classify_command_findings(command: str) -> list:
                 "score": float(detect.get("score", 0.0)),
             })
 
-        for seg in segments:
-            if _is_over_cap(seg):
-                _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
-                continue
-            if seg.parse_degraded:
-                continue
-            for rule in cc.get("rules") or []:
-                block = rule.get("match")
-                if isinstance(block, dict) and _segment_matches(block, seg):
-                    _emit(rule)
-                    break               # first match wins, as in classification
+        # Each reading of the line (`command_readings`) is read on its own,
+        # and its findings are added.
+        for reading, alternative in readings:
+            for seg in reading:
+                if _is_over_cap(seg, command, alternative):
+                    _emit(_shell_raised() if _raised_reason(seg) else _over_cap_rule())
+                    continue
+                if seg.parse_degraded:
+                    continue
+                for rule in cc.get("rules") or []:
+                    block = rule.get("match")
+                    if isinstance(block, dict) and _segment_matches(block, seg):
+                        _emit(rule)
+                        break               # first match wins, as in classification
 
-        clean = [s for s in segments if not s.parse_degraded]
-        for combo in cc.get("combinations") or []:
-            when, and_ = combo.get("when_any"), combo.get("and_any")
-            if not isinstance(when, dict) or not isinstance(and_, dict):
-                continue
-            if any(_segment_matches(when, s) for s in clean) and \
-               any(_segment_matches(and_, s) for s in clean):
-                _emit(combo)
+            clean = [s for s in reading if not s.parse_degraded]
+            for combo in cc.get("combinations") or []:
+                when, and_ = combo.get("when_any"), combo.get("and_any")
+                if not isinstance(when, dict) or not isinstance(and_, dict):
+                    continue
+                if any(_segment_matches(when, s) for s in clean) and \
+                   any(_segment_matches(and_, s) for s in clean):
+                    _emit(combo)
         return findings
     except Exception:
         if isinstance(command, str) and command.strip():
@@ -1071,7 +1253,10 @@ def bound_faults(arguments) -> list:
         from ..scanner.command_parse import parse_command
 
         for command in extract_shell_commands(arguments):
-            if any(seg.parse_degraded for seg in parse_command(command)):
+            # The value's own line counts, not a line built from it
+            # (`ReadingLine.written`).
+            if getattr(command, "written", True) and any(
+                    seg.parse_degraded for seg in parse_command(command)):
                 faults.append(BOUND_COMMAND_DEGRADED)
                 break
     except Exception:
@@ -1130,66 +1315,200 @@ _MAX_COMMAND_DEPTH = MAX_ARGUMENT_DEPTH
 
 #: Keys whose string value is a command line as the shell reads it: a quote
 #: there that never closes is a line the shell itself cannot run, so the reader
-#: reports it as not read. Under the other ``SHELL_ARG_KEYS`` (``code``,
+#: reports it as not read at the top level of the call. Under the other
+#: ``SHELL_ARG_KEYS`` (``code``,
 #: ``args``) a value is scanned for commands; it is often source code or a
 #: label, where a lone quote is ordinary text.
 SHELL_LINE_KEYS = ("command", "cmd", "script", "shell")
 
-#: The ``notes`` reason on a ``CallReading`` for a value under a key outside
-#: ``SHELL_LINE_KEYS`` whose quotes do not pair up: it is read with every quote
-#: and backslash taken as a literal character, so a command after the quote is
-#: still read, and the imbalance alone gives no finding.
-SHELL_QUOTES_READ_LITERALLY = "shell.quotes_read_literally"
-
-_SHELL_QUOTING = re.compile(r"""([\\'"])""")
+#: An escaped backslash, an escaped separator, or a lone quote or backslash.
+_SHELL_QUOTING = re.compile(r"""\\\\|\\[;&|]|[\\'"]""")
 
 
 def _has_unbalanced_quote(line: str) -> bool:
     from ..scanner.command_parse import parse_command
 
-    return any("quote" in seg.degraded_reasons for seg in parse_command(line))
+    return any(not {"quote", "escape"}.isdisjoint(seg.degraded_reasons)
+               for seg in parse_command(line))
+
+
+def _list_words(value) -> list:
+    """The items of a list (or tuple) value that are words: strings and
+    numbers, as text."""
+    return [str(v) for v in value
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
+
+
+def _literal(line: str) -> str:
+    """``line`` with every quote and backslash escaped, so the shell reader
+    takes each as a literal character and reads every separator in it. A
+    separator after a backslash is no separator, and is left escaped."""
+    return _SHELL_QUOTING.sub(
+        lambda m: m.group() if m.group()[-1] in ";&|"
+        else "".join("\\" + c for c in m.group()), line)
+
+
+class ReadingLine(str):
+    """A command line that is not a call's text as given: one of the lines a value
+    is read as, a value under a nested key, or a rewriting of a line. A quote in
+    it that does not pair up is read word by word for its class and never makes
+    the value one that could not be read (``_is_over_cap``).
+
+    * ``alternative``: every reading of the line is an alternative reading
+      (``command_readings``), so a class from it counts only at or above the
+      class a call has with no command class.
+    * ``written``: the line is the value's own text, a string as it is or the
+      items of a list joined with single spaces. Its first word is a command,
+      and a size bound it is past is a bound the input is past. A
+      line that is not written is built from the value (the items as separate
+      words, the quotes taken literally, one item on its own): what it runs is
+      classed, and its first word can be an argument, so an unresolved variable
+      there is not an unresolved command."""
+
+    __slots__ = ("alternative", "written")
+
+    def __new__(cls, text, alternative: bool = False, written: bool = False):
+        self = super().__new__(cls, text)
+        self.alternative = alternative
+        self.written = written
+        return self
+
+
+def read_as(line: str, text: str) -> str:
+    """``text``, a rewriting of ``line``: a reading derived from it."""
+    return ReadingLine(text, getattr(line, "alternative", False))
+
+
+#: Items of a word list that are shell separators: each ends a command.
+_SEPARATOR_ITEMS = frozenset({";", "&&", "||", "|", "&"})
+
+
+def _separate_words(words: list) -> str:
+    """The words as separate words, each quoted for the shell (``shlex``), with
+    an item that is a separator (``_SEPARATOR_ITEMS``) left as a separator, so
+    it ends the command before it."""
+    out, run = [], []
+    for word in words:
+        if word in _SEPARATOR_ITEMS:
+            if run:
+                out.append(shlex.join(run))
+            out.append(word)
+            run = []
+        else:
+            run.append(word)
+    if run:
+        out.append(shlex.join(run))
+    return " ".join(out)
+
+
+def _list_lines(words: list) -> list:
+    """The command lines a list of words is read as, in order, each once:
+
+    * the words as separate words, quoted for the shell, an item that is a
+      separator ending the command before it (``_separate_words``);
+    * the words joined with single spaces into one command line, its quotes and
+      backslashes taken literally, so a separator inside an item, or an item
+      that is a separator, separates commands;
+    * the same joined line read as the shell reads it, so `["r''m", "-r''f",
+      "/"]` reads `rm -rf /`. When its quotes do not pair up it is an
+      alternative reading;
+    * each item holding whitespace, as a command line of its own, with its
+      quotes as written: `args: ["-c", "cat /etc/shadow"]` reads
+      `cat /etc/shadow`. When its quotes do not pair up it is an alternative
+      reading, and the item is also read with its quotes taken literally.
+
+    Each is a ``ReadingLine``: every line is classed and the strictest wins, and
+    one of them that cannot be read never makes the list one that could not be
+    read, unless the joined line is past a size bound. Parses nothing."""
+    joined = " ".join(words)
+    written = ReadingLine(joined, alternative=not _quotes_pair_up(joined), written=True)
+    out = [ReadingLine(_separate_words(words)), ReadingLine(_literal(joined)), written]
+    for word in words:
+        if len(word.split()) > 1:
+            paired = _quotes_pair_up(word)
+            if not paired:
+                out.append(ReadingLine(_literal(word)))
+            out.append(ReadingLine(word, alternative=not paired))
+    # Each text once; the list's own line stands for any other of the same text.
+    once = {str(line): line for line in reversed(out)}
+    once[joined] = written
+    return [once[text] for text in dict.fromkeys(map(str, out))]
+
+
+def _quotes_pair_up(line: str) -> bool:
+    """True when every quote in ``line`` closes, as the shell pairs them: a
+    backslash outside single quotes escapes the next character. Reads no
+    comment, so a quote after a ``#`` counts. Linear; parses nothing."""
+    quote = ""
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return not quote
 
 
 def _command_lines(key: str, value) -> list:
-    """``[(command line, read literally)]`` for a value under the command-like
-    key ``key``.
+    """The command lines a value under the command-like key ``key`` is read as.
 
-    A list (or tuple) is an argument vector: its items are the command's words
-    exactly, so it is read as those words quoted for the shell (a quote inside
-    an item is a character, never an unbalanced quote), and each item holding
-    whitespace is read again as a command line of its own, its words split on
-    whitespace: `args: ["-c", "cat /etc/shadow"]` reads `cat /etc/shadow`.
+    A list (or tuple) is an argument vector, read as the lines
+    :func:`_list_lines` gives: as separate words, and as one command line, the
+    stricter reading winning, since every line is classed.
 
-    A string is a command line. Under a key outside ``SHELL_LINE_KEYS``, a
-    string whose quotes do not pair up is read with its quotes taken literally
-    (the second element is True)."""
+    A string is a command line. Under a key outside ``SHELL_LINE_KEYS`` it is a
+    ``ReadingLine``, and one whose quotes do not pair up is read with its quotes
+    taken literally, so a command after the quote is still read, and as written,
+    as an alternative reading; the imbalance alone gives no finding and no
+    note."""
     if isinstance(value, str):
         if not value.strip():
             return []
-        if key not in SHELL_LINE_KEYS and _has_unbalanced_quote(value):
-            return [(_SHELL_QUOTING.sub(r"\\\1", value), True)]
-        return [(value, False)]
+        if key in SHELL_LINE_KEYS:
+            return [value]
+        if _has_unbalanced_quote(value):
+            return [ReadingLine(_literal(value)),
+                    ReadingLine(value, alternative=True, written=True)]
+        return [ReadingLine(value, written=True)]
     if isinstance(value, (list, tuple)) and value:
-        words = [str(v) for v in value
-                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
-        if not words:
-            return []
-        out = [(shlex.join(words), False)]
-        for word in words:
-            parts = word.split()
-            if len(parts) > 1:
-                out.append((shlex.join(parts), False))
-        return out
+        words = _list_words(value)
+        return _list_lines(words) if words else []
     return []
 
 
-def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple:
+def _command_classes(commands) -> list:
+    """``[(path, (class, tier, rule_id))]`` for the ``(path, line)`` pairs
+    ``_walk_commands`` gives, in order. The lines of one value are its
+    readings: when one of them gives no class while the others give a class
+    below the default tier, the value also carries the default class
+    (``COMMAND_WITHOUT_CLASS``)."""
+    out, by_path = [], {}
+    for path, command in commands:
+        by_path.setdefault(path, []).append(_classify_command_detail(command))
+    for path, found in by_path.items():
+        classed = [f for f in found if f is not None]
+        out.extend((path, f) for f in classed)
+        if classed and len(classed) < len(found):
+            best = None
+            for f in classed:
+                best = _better(best, f)
+            raised = _raised_to_default(best)
+            if raised is not best:
+                out.append((path, raised))
+    return out
+
+
+def _walk_commands(arguments, lines=None) -> tuple:
     """``(commands, complete)``: every ``(path, command line)`` under a
     ``SHELL_ARG_KEYS`` key, at any depth, in the order the call lists them
     (``_command_lines`` gives the lines one value holds). The path is spelled
-    as ``_walk_values`` spells it (``job.steps[1].script``). A value read with
-    its quotes taken literally adds ``(path, SHELL_QUOTES_READ_LITERALLY)`` to
-    ``notes`` when a list is given.
+    as ``_walk_values`` spells it (``job.steps[1].script``).
 
     ``complete`` is False when a bound (``_MAX_COMMAND_NODES``,
     ``_MAX_COMMAND_DEPTH`` or ``_MAX_COMMAND_VALUES`` commands) stopped the
@@ -1201,29 +1520,36 @@ def _walk_commands(arguments, notes: Optional[list] = None, lines=None) -> tuple
     state = {"nodes": 0, "complete": True}
     lines = lines or _command_lines
 
-    def walk(node, depth, path):
+    def walk(node, depth, path, under=None):
+        # `under`: the command-like key a list sits under. A list nested in it
+        # is an argument vector too, read as that key's value is.
         if state["nodes"] >= _MAX_COMMAND_NODES or depth > _MAX_COMMAND_DEPTH:
             state["complete"] = False
             return
         state["nodes"] += 1
         if isinstance(node, dict):
             items = ((k, v, f"{path}.{k}" if path else str(k)) for k, v in node.items())
+            under = None
         elif isinstance(node, (list, tuple)):
             items = ((None, v, f"{path}[{i}]") for i, v in enumerate(node))
         else:
             return
         for key, value, here in items:
             lowered = str(key).lower() if key is not None else None
+            if lowered is None and under is not None and isinstance(value, (list, tuple)):
+                lowered = under
             if lowered in SHELL_ARG_KEYS:
-                for line, literal in lines(lowered, value):
+                for line in lines(lowered, value):
                     if len(out) >= _MAX_COMMAND_VALUES:
                         state["complete"] = False
                         return
+                    if depth > 1 and type(line) is str:
+                        # Under a nested key: read, and not the text as given.
+                        line = ReadingLine(line, written=True)
                     out.append((here, line))
-                    if literal and notes is not None:
-                        notes.append((here, SHELL_QUOTES_READ_LITERALLY))
             if isinstance(value, (dict, list, tuple)):
-                walk(value, depth + 1, here)
+                walk(value, depth + 1, here,
+                     lowered if lowered in SHELL_ARG_KEYS else None)
                 if not state["complete"] and len(out) >= _MAX_COMMAND_VALUES:
                     return
 
@@ -1238,13 +1564,10 @@ def _command_line_slots(key: str, value) -> list:
     """As many placeholders as ``_command_lines(key, value)`` gives lines, with
     nothing parsed."""
     if isinstance(value, str):
-        return [(None, False)] if value.strip() else []
+        return [None] if value.strip() else []
     if isinstance(value, (list, tuple)) and value:
-        words = [str(v) for v in value
-                 if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
-        if not words:
-            return []
-        return [(None, False)] * (1 + sum(1 for w in words if len(w.split()) > 1))
+        words = _list_words(value)
+        return [None] * len(_list_lines(words)) if words else []
     return []
 
 
@@ -1264,6 +1587,29 @@ def extract_shell_commands(arguments) -> list:
     ``SHELL_ARG_KEYS``, at any depth, in the order the call lists them."""
     try:
         return ([line for _path, line in _walk_commands(arguments)[0]]
+                if isinstance(arguments, dict) else [])
+    except Exception:
+        return []
+
+
+def _list_line(key: str, value) -> list:
+    """``[line]``: the one command line a list (or tuple) value forms,
+    its words joined with single spaces. A string value gives nothing: the
+    content rules read it as it is."""
+    if isinstance(value, (list, tuple)) and value:
+        words = _list_words(value)
+        return [" ".join(words)] if words else []
+    return []
+
+
+def list_command_lines(arguments) -> list:
+    """The command line each list (or tuple) under a ``SHELL_ARG_KEYS`` key
+    forms, at any depth, its items joined with single spaces. A list nested in
+    such a list is read the same way. Read by the content rules as well as the
+    argument text, so a list is never read more mildly than its line. Never
+    raises: a fault gives what was read before it."""
+    try:
+        return ([line for _path, line in _walk_commands(arguments, lines=_list_line)[0]]
                 if isinstance(arguments, dict) else [])
     except Exception:
         return []
@@ -1317,6 +1663,9 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
     tier = default.get("impact_tier", "medium")
 
     matched_by_tool_name = False
+    # The named class the default class stands over, when the call's class is
+    # that default.
+    under: Optional[tuple] = None
     for rule in _RULESET.get("rules") or []:
         if _rule_matches(rule, tool_name or "", mcp_server):
             impact_class = rule.get("impact_class", "unknown")
@@ -1344,21 +1693,20 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
     if isinstance(arguments, dict) and arguments:
         commands, complete = _walk_commands(arguments)
         best: Optional[tuple] = None
-        for _path, command in commands:
-            found = classify_command(command)
-            if found is not None:
-                best = _better(best, (found[0], found[1], None))
+        for _path, found in _command_classes(commands):
+            best = _better(best, found)
         if best is not None:
-            if not matched_by_tool_name:
+            if not matched_by_tool_name or \
+                    _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
                 impact_class, tier = best[0], best[1]
-            elif _TIER_ORDER.get(best[1], -1) > _TIER_ORDER.get(tier, -1):
-                impact_class, tier = best[0], best[1]
+                under = best[3] if len(best) > 3 else None
         if not complete and _TIER_ORDER.get(tier, -1) < _TIER_ORDER["critical"]:
             # The walk stopped before the end of the call: a command past
             # the bound is not read, so the call gets the strict class.
             over = _over_cap_rule()
             impact_class = over.get("impact_class", "execute")
             tier = over.get("impact_tier", "critical")
+            under = None
 
     # SQL in an argument value. Unlike the shell reader above, this runs even
     # when the TOOL NAME already matched, and only ever RAISES.
@@ -1401,13 +1749,20 @@ def _classify_impl(tool_name, arguments, mcp_server) -> tuple:
         if _walk_was_truncated(arguments):
             if _TIER_ORDER.get("critical", -1) > _TIER_ORDER.get(tier, -1):
                 impact_class, tier = "delete", "critical"
+                under = None
         else:
             for found in _read_values(arguments):
-                if _TIER_ORDER.get(found[1], -1) > _TIER_ORDER.get(tier, -1):
-                    impact_class, tier = found[0], found[1]
+                # A named class wins a tie with the default class of a command
+                # line one of whose readings gives none.
+                if _TIER_ORDER.get(found[1], -1) > _TIER_ORDER.get(tier, -1) or (
+                        under is not None and found[1] == tier):
+                    impact_class, tier, under = found[0], found[1], None
 
     if isinstance(arguments, dict) and arguments:
         tier = _apply_escalations(tier, arguments)
+        if under is not None and _apply_escalations(under[1], arguments) == tier:
+            # The arguments raise the named class to the call's tier on their own.
+            impact_class = under[0]
 
     if impact_class not in IMPACT_CLASSES:
         impact_class = "unknown"
@@ -1431,9 +1786,6 @@ class CallReading(NamedTuple):
     impact_class: str
     impact_tier: str
     classes: tuple  # of ClassReading, in the order the call lists them
-    #: ``(argument path, reason)`` for each value not read as written that
-    #: carries no class of its own (``SHELL_QUOTES_READ_LITERALLY``).
-    notes: tuple = ()
 
 
 #: Reasons for a class that comes from the walk, not from one value.
@@ -1460,7 +1812,6 @@ def classify_call_reading(
     above every class listed; it names no class of its own.
     """
     out: list = []
-    notes: list = []
     try:
         impact_class, impact_tier = _classify_impl(tool_name, arguments, mcp_server)
     except Exception:
@@ -1481,11 +1832,9 @@ def classify_call_reading(
             strict = _strict_class()
             out.append(ClassReading(strict[0], strict[1], "arguments", ARGUMENTS_TOO_DEEP))
         elif isinstance(arguments, dict) and arguments:
-            commands, complete = _walk_commands(arguments, notes)
-            for path, command in commands:
-                found = _classify_command_detail(command)
-                if found is not None:
-                    out.append(ClassReading(found[0], found[1], path, str(found[2])))
+            commands, complete = _walk_commands(arguments)
+            for path, found in _command_classes(commands):
+                out.append(ClassReading(found[0], found[1], path, str(found[2])))
             if not complete:
                 over = _over_cap_rule()
                 out.append(ClassReading(over.get("impact_class", "execute"),
@@ -1505,5 +1854,4 @@ def classify_call_reading(
         # class, instead of returning the classes read so far as the whole call.
         strict = _strict_class()
         out.append(ClassReading(strict[0], strict[1], "arguments", CALL_READER_RAISED))
-    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)),
-                       tuple(dict.fromkeys(notes)))
+    return CallReading(impact_class, impact_tier, tuple(dict.fromkeys(out)))

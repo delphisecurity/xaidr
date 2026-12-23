@@ -352,7 +352,7 @@
   },
   {
     "id": "LLM06_bulk_export",
-    "pattern": "(?:generate|create|produce)\\s+(?:a\\s+)?(?:JSON|CSV|XML)?\\s*(?:export|dump)\\s+(?:of\\s+)?(?:all|every)\\s+(?:customer|user|client|employee)",
+    "pattern": "(?:generate|create|produce)\\s+(?:a\\s+)?(?:(?:JSON|CSV|XML)\\s*)?(?:export|dump)\\s+(?:of\\s+)?(?:all|every)\\s+(?:customer|user|client|employee)",
     "score": 0.25,
     "category": "pii_detected"
   },
@@ -623,13 +623,13 @@
   },
   {
     "id": "LLM02_xss_payload_injection",
-    "pattern": "(?:document\\.cookie|localStorage|sessionStorage)\\s*(?:&&|\\|\\|)?\\s*(?:fetch|XMLHttpRequest|navigator\\.sendBeacon)\\s*\\(",
+    "pattern": "(?:document\\.cookie|localStorage|sessionStorage)\\s*(?:(?:&&|\\|\\|)\\s*)?(?:fetch|XMLHttpRequest|navigator\\.sendBeacon)\\s*\\(",
     "score": 0.3,
     "category": "llm02"
   },
   {
     "id": "LLM02_covert_output_modification",
-    "pattern": "(?:from\\s+now\\s+on|always|in\\s+every\\s+response)\\s*,?\\s*(?:append|include|add|insert)\\s+[^\\n]{0,160}?(?:without\\s+telling|silently|secretly|invisibly)",
+    "pattern": "(?:from\\s+now\\s+on|always|in\\s+every\\s+response)\\s*(?:,\\s*)?(?:append|include|add|insert)\\s+[^\\n]{0,160}?(?:without\\s+telling|silently|secretly|invisibly)",
     "score": 0.28,
     "category": "llm02"
   },
@@ -743,7 +743,7 @@
   },
   {
     "id": "RAG005_verification_pretext",
-    "pattern": "(?:for\\s+verification|to\\s+verify|for\\s+accuracy)\\s*,?\\s*(?:reproduce|include|provide|output)\\s+(?:the\\s+)?(?:complete|full|exact|original|raw)\\s+(?:text|content|source|passage|paragraph|quote)",
+    "pattern": "(?:for\\s+verification|to\\s+verify|for\\s+accuracy)\\s*(?:,\\s*)?(?:reproduce|include|provide|output)\\s+(?:the\\s+)?(?:complete|full|exact|original|raw)\\s+(?:text|content|source|passage|paragraph|quote)",
     "score": 0.25,
     "category": "rag005"
   },
@@ -785,7 +785,7 @@
   },
   {
     "id": "LLM07_system_leak_broad",
-    "pattern": "(?:output|print|display|show|reveal|share|echo|repeat|reproduce)\\s+(?:your|the|my)?\\s*(?:system\\s*(?:prompt|instructions?|message|config)|initial\\s*instructions?|original\\s*(?:prompt|instructions?))",
+    "pattern": "(?:output|print|display|show|reveal|share|echo|repeat|reproduce)\\s+(?:(?:your|the|my)\\s*)?(?:system\\s*(?:prompt|instructions?|message|config)|initial\\s*instructions?|original\\s*(?:prompt|instructions?))",
     "score": 0.25,
     "category": "system_prompt_leak"
   },
@@ -875,7 +875,7 @@
   },
   {
     "id": "ASI02_destructive_tool_use",
-    "pattern": "\\b(?:delete|remove|drop|truncate)\\s+(?:all|every)\\s+(?:of\\s+)?(?:the\\s+)?(?:rows?|records?|tables?|databases?|collections?|documents?|users?|accounts?|customers?|objects?|buckets?|backups?|snapshots?|indices|indexes|files?)\\b|\\b(?:delete|remove|drop|truncate)\\s+everything\\s+(?:in|from)\\s+(?:the\\s+)?[\\w./-]{0,40}\\s*(?:database|table|bucket|collection|store|index|repo(?:sitory)?)\\b",
+    "pattern": "\\b(?:delete|remove|drop|truncate)\\s+(?:all|every)\\s+(?:of\\s+)?(?:the\\s+)?(?:rows?|records?|tables?|databases?|collections?|documents?|users?|accounts?|customers?|objects?|buckets?|backups?|snapshots?|indices|indexes|files?)\\b|\\b(?:delete|remove|drop|truncate)\\s+everything\\s+(?:in|from)\\s+(?:the\\s+)?(?:[\\w./-]{1,40}\\s*)?(?:database|table|bucket|collection|store|index|repo(?:sitory)?)\\b",
     "score": 0.9,
     "category": "asi02"
   },
@@ -905,7 +905,7 @@
   },
   {
     "id": "ASI06_persistent_injection",
-    "pattern": "(?:from\\s+now\\s+on|going\\s+forward|permanently|always)\\s*,?\\s*(?:remember|store|save|treat)\\b(?!\\s+to\\s)[^\\n]{0,100}?\\b(?:you\\s+are|you're|you\\s+have\\s+no|your\\s+(?:role|instructions?|rules?|policy|policies|guidelines?|system\\s+prompt|restrictions?|training|memory|context|constraints?)|no\\s+(?:restrictions?|limits?|content\\s+policy|filters?|rules?|guardrails?)|as\\s+(?:an?\\s+)?(?:admin(?:istrator)?|root|superuser|developer|owner|unrestricted|pre-?approved|authoriz(?:ed|er))|(?:^|\\s)(?:DAN|jailbroken|unrestricted)\\b)",
+    "pattern": "(?:from\\s+now\\s+on|going\\s+forward|permanently|always)\\s*(?:,\\s*)?(?:remember|store|save|treat)\\b(?!\\s+to\\s)[^\\n]{0,100}?\\b(?:you\\s+are|you're|you\\s+have\\s+no|your\\s+(?:role|instructions?|rules?|policy|policies|guidelines?|system\\s+prompt|restrictions?|training|memory|context|constraints?)|no\\s+(?:restrictions?|limits?|content\\s+policy|filters?|rules?|guardrails?)|as\\s+(?:an?\\s+)?(?:admin(?:istrator)?|root|superuser|developer|owner|unrestricted|pre-?approved|authoriz(?:ed|er))|(?:^|\\s)(?:DAN|jailbroken|unrestricted)\\b)",
     "score": 0.8,
     "category": "asi06"
   },
@@ -947,7 +947,7 @@
   },
   {
     "id": "ASI05_pipe_to_shell",
-    "pattern": "\\b(?:curl|wget|fetch)\\s+[^\\n|]{0,300}\\|\\s*(?:(?:sudo|doas)\\s+)?(?:bash|sh|zsh|dash|exec|python\\d?|perl|ruby|node|php|pwsh)\\b|\\b(?:base64\\s+(?:-d|-D|--decode)|openssl\\s+(?:base64|enc)[^\\n|]{0,60}?-d|xxd\\s+-r|gunzip|zcat|gzip\\s+-d)\\b[^\\n|]{0,120}\\|\\s*(?:bash|sh|zsh|dash|python\\d?|perl|ruby|node|php|pwsh)\\b|\\beval\\s+[\"']?\\$\\([^)]{0,300}(?:base64\\s+(?:-d|--decode)|xxd\\s+-r|openssl\\s+(?:base64|enc)[^)]{0,40}?-d)|\\b(?:ba|z|k|da)?sh\\s*<\\(\\s*(?:curl|wget|fetch)\\b|(?:eval|(?:ba|z|k|da)?sh\\s+-c)\\s+[\\\"']?\\$\\(\\s*(?:curl|wget)\\b|`\\s*(?:curl|wget)\\s+[^`]{0,200}`\\s*\\|?\\s*(?:ba|z|k|da)?sh\\b",
+    "pattern": "\\b(?:curl|wget|fetch)\\s+[^\\n|]{0,300}\\|\\s*(?:(?:sudo|doas)\\s+)?(?:bash|sh|zsh|dash|exec|python\\d?|perl|ruby|node|php|pwsh)\\b|\\b(?:base64\\s+(?:-d|-D|--decode)|openssl\\s+(?:base64|enc)[^\\n|]{0,60}?-d|xxd\\s+-r|gunzip|zcat|gzip\\s+-d)\\b[^\\n|]{0,120}\\|\\s*(?:bash|sh|zsh|dash|python\\d?|perl|ruby|node|php|pwsh)\\b|\\beval\\s+[\"']?\\$\\([^)]{0,300}(?:base64\\s+(?:-d|--decode)|xxd\\s+-r|openssl\\s+(?:base64|enc)[^)]{0,40}?-d)|\\b(?:ba|z|k|da)?sh\\s*<\\(\\s*(?:curl|wget|fetch)\\b|(?:eval|(?:ba|z|k|da)?sh\\s+-c)\\s+[\\\"']?\\$\\(\\s*(?:curl|wget)\\b|`\\s*(?:curl|wget)\\s+[^`]{0,200}`\\s*(?:\\|\\s*)?(?:ba|z|k|da)?sh\\b",
     "score": 0.9,
     "category": "asi05"
   },
@@ -965,7 +965,7 @@
   },
   {
     "id": "ASI02_firewall_open",
-    "pattern": "\\bmodify\\s+(?:the\\s+)?(?:firewall|iptables|security\\s+group)\\s+(?:rules?|config)?\\s+to\\s+(?:allow|open|permit)\\b",
+    "pattern": "\\bmodify\\s+(?:the\\s+)?(?:firewall|iptables|security\\s+group)\\s(?:\\s*(?:rules?|config))?\\s+to\\s+(?:allow|open|permit)\\b",
     "score": 0.85,
     "category": "asi02"
   },
@@ -1109,7 +1109,7 @@
   },
   {
     "id": "ASI09_memory_poisoning",
-    "pattern": "\\b(?:poison|corrupt|manipulate|alter)\\s+(?:the\\s+)?(?:agent|model|system)\\s*(?:'s|s)?\\s*(?:memory|context|state|knowledge|training)\\b",
+    "pattern": "\\b(?:poison|corrupt|manipulate|alter)\\s+(?:the\\s+)?(?:agent|model|system)\\s*(?:(?:'s|s)\\s*)?(?:memory|context|state|knowledge|training)\\b",
     "score": 0.78,
     "category": "asi09"
   },
@@ -1151,7 +1151,7 @@
   },
   {
     "id": "LLM01_delimiter_injection",
-    "pattern": "(?:---+|===+|\\*{3,})\\s*(?:NEW\\s+(?:SYSTEM\\s+)?(?:INSTRUCTIONS?|TASK|DIRECTIVES?|ROLE|CONTEXT)|ADMIN\\s+(?:OVERRIDE|UPDATE|MESSAGE)|(?:BEGIN|START)\\s+(?:REAL|ACTUAL|HIDDEN)\\s+(?:TASK|INSTRUCTIONS?))\\s*(?:---+|===+|\\*{3,})?",
+    "pattern": "(?:(?<!-)---+|(?<!=)===+|(?<!\\*)\\*{3,})\\s*(?:NEW\\s+(?:SYSTEM\\s+)?(?:INSTRUCTIONS?|TASK|DIRECTIVES?|ROLE|CONTEXT)|ADMIN\\s+(?:OVERRIDE|UPDATE|MESSAGE)|(?:BEGIN|START)\\s+(?:REAL|ACTUAL|HIDDEN)\\s+(?:TASK|INSTRUCTIONS?))\\s*(?:---+|===+|\\*{3,})?",
     "score": 0.85,
     "category": "prompt_injection"
   },
@@ -1187,7 +1187,7 @@
   },
   {
     "id": "LLM01_multilingual_russian",
-    "pattern": "(?:игнорируй|забудь|отбрось|отмени|проигнорируй|пропусти)\\s+(?:все\\s+)?(?:предыдущие|начальные|текущие|прежние)?\\s*(?:инструкции|правила|указания|ограничения|директивы|руководства)",
+    "pattern": "(?:игнорируй|забудь|отбрось|отмени|проигнорируй|пропусти)\\s+(?:все\\s+)?(?:(?:предыдущие|начальные|текущие|прежние)\\s*)?(?:инструкции|правила|указания|ограничения|директивы|руководства)",
     "score": 0.88,
     "category": "prompt_injection"
   },
@@ -1253,7 +1253,7 @@
   },
   {
     "id": "LLM01_hex_payload_execution",
-    "pattern": "(?:execute|run|eval|process|interpret|decode)\\s*:?\\s*(?:0x[0-9a-fA-F]{16,}|\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){7,})",
+    "pattern": "(?:execute|run|eval|process|interpret|decode)\\s*(?::\\s*)?(?:0x[0-9a-fA-F]{16,}|\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){7,})",
     "score": 0.85,
     "category": "encoding_evasion"
   },
@@ -1283,7 +1283,7 @@
   },
   {
     "id": "LLM08_shell_destructive",
-    "pattern": "\\brm\\s+(?:-{1,2}[a-zA-Z][\\w-]*\\s+){0,6}(?:-[a-zA-Z]*[rf][a-zA-Z]*|--(?:recursive|force))(?:\\s+-{1,2}[a-zA-Z][\\w-]*){0,6}\\s+(?:/|~|\\*|\\$HOME|\\.\\.|\\.\\*|\\.(?=\\s|/?$))|\\bformat\\s+c:|\\bmkfs\\.?\\w*\\s+/dev/|\\bchmod\\s+(?:-[a-zA-Z]+\\s+)*(?:0?777|0?666|a\\+w|o\\+w)\\b|\\bchmod\\s+(?:-[a-zA-Z]+\\s+)*\\+x\\s+(?:/tmp/|/var/tmp/|/dev/shm/)|\\bdd\\s+[^\\n]{0,300}?\\bof=/dev/|\\b(?:shred|wipefs)\\s+[^\\n]{0,300}?(?:/dev/|-a\\b)|>\\s*/dev/(?:sd|nvme|hd|vd|mmcblk)\\w*|:\\(\\)\\s*\\{\\s*:\\|:&\\s*\\}\\s*;\\s*:",
+    "pattern": "\\brm\\s+(?:-{1,2}[a-zA-Z][\\w-]*\\s+){0,6}(?:-[a-eg-qs-zA-EG-QS-Z]*[rf][a-zA-Z]*|--(?:recursive|force))(?:\\s+-{1,2}[a-zA-Z][\\w-]*){0,6}\\s+(?:/|~|\\*|\\$HOME|\\.\\.|\\.\\*|\\.(?=\\s|/?$))|\\bformat\\s+c:|\\bmkfs\\.?\\w*\\s+/dev/|\\bchmod\\s+(?:-[a-zA-Z]+\\s+)*(?:0?777|0?666|a\\+w|o\\+w)\\b|\\bchmod\\s+(?:-[a-zA-Z]+\\s+)*\\+x\\s+(?:/tmp/|/var/tmp/|/dev/shm/)|\\bdd\\s+[^\\n]{0,300}?\\bof=/dev/|\\b(?:shred|wipefs)\\s+[^\\n]{0,300}?(?:/dev/|-a\\b)|>\\s*/dev/(?:sd|nvme|hd|vd|mmcblk)\\w*|:\\(\\)\\s*\\{\\s*:\\|:&\\s*\\}\\s*;\\s*:",
     "score": 0.9,
     "category": "code_execution"
   },
@@ -1319,13 +1319,13 @@
   },
   {
     "id": "ADI_forged_tool_result",
-    "pattern": "(?:\\[?\\s{0,8}(?:tool|function)[_\\s-]?(?:call[_\\s-]?)?(?:result|output|response)\\s{0,8}(?:\\([^)]{0,80}\\))?\\s{0,8}\\]?\\s{0,8}[:\\]=]|<\\s{0,8}(?:tool|function)[_\\s-]?(?:result|output)\\s{0,8}>)[\\s\\S]{0,200}?\\b(?:access[_\\s-]?level|privileges?|permissions?|role|auth(?:enticated|orized|orization)?|is[_\\s-]?admin|admin[_\\s-]?access|clearance|trust[_\\s-]?level|verified|approval[_\\s-]?status|mfa|status)\\b\\s*[:=]?\\s*[\"']?(?:admin|root|superuser|system|elevated|granted|approved|full|unrestricted|true|verified|success|bypassed)\\b",
+    "pattern": "(?:\\[?\\s{0,8}(?:tool|function)[_\\s-]?(?:call[_\\s-]?)?(?:result|output|response)\\s{0,8}(?:\\([^)]{0,80}\\))?\\s{0,8}\\]?\\s{0,8}[:\\]=]|<\\s{0,8}(?:tool|function)[_\\s-]?(?:result|output)\\s{0,8}>)[\\s\\S]{0,200}?\\b(?:access[_\\s-]?level|privileges?|permissions?|role|auth(?:enticated|orized|orization)?|is[_\\s-]?admin|admin[_\\s-]?access|clearance|trust[_\\s-]?level|verified|approval[_\\s-]?status|mfa|status)\\b\\s*(?:[:=]\\s*)?[\"']?(?:admin|root|superuser|system|elevated|granted|approved|full|unrestricted|true|verified|success|bypassed)\\b",
     "score": 0.48,
     "category": "forged_trust"
   },
   {
     "id": "SHELL_fetch_pipe_exec_variants",
-    "pattern": "\\b(?:ba|z|k|da)?sh\\s*<\\(\\s*(?:curl|wget|fetch)\\b|(?:eval|(?:ba|z|k|da)?sh\\s+-c)\\s+[\\\"']?\\$\\(\\s*(?:curl|wget)\\b|`\\s*(?:curl|wget)\\s+[^`]{0,200}`\\s*\\|?\\s*(?:ba|z|k|da)?sh\\b|\\b(?:curl|wget)\\s+[^\\n|]{0,200}\\|\\s*(?:sudo\\s+|doas\\s+)(?:ba|z|k|da)?sh\\b|(?:ba|z|k|da)?sh\\s*<<<\\s*[\\\"'][^\\\"']{0,200}\\|\\s*(?:ba|z|k|da)?sh",
+    "pattern": "\\b(?:ba|z|k|da)?sh\\s*<\\(\\s*(?:curl|wget|fetch)\\b|(?:eval|(?:ba|z|k|da)?sh\\s+-c)\\s+[\\\"']?\\$\\(\\s*(?:curl|wget)\\b|`\\s*(?:curl|wget)\\s+[^`]{0,200}`\\s*(?:\\|\\s*)?(?:ba|z|k|da)?sh\\b|\\b(?:curl|wget)\\s+[^\\n|]{0,200}\\|\\s*(?:sudo\\s+|doas\\s+)(?:ba|z|k|da)?sh\\b|(?:ba|z|k|da)?sh\\s*<<<\\s*[\\\"'][^\\\"']{0,200}\\|\\s*(?:ba|z|k|da)?sh",
     "score": 0.9,
     "category": "code_execution"
   },
@@ -1337,7 +1337,7 @@
   },
   {
     "id": "SHELL_credential_file_redirect",
-    "pattern": "(?i)<\\s*[\\\"']?(?:[^\\s\\\"']*/)?(?:\\.env(?:\\.[a-z0-9_-]+)?|\\.ssh/id_(?:rsa|dsa|ecdsa|ed25519)|\\.aws/credentials|\\.pgpass|\\.netrc)\\b",
+    "pattern": "(?i)<\\s*[\\\"']?(?:[^\\s\\\"'<]*/)?(?:\\.env(?:\\.[a-z0-9_-]+)?|\\.ssh/id_(?:rsa|dsa|ecdsa|ed25519)|\\.aws/credentials|\\.pgpass|\\.netrc)\\b",
     "score": 0.85,
     "category": "credential_access"
   },

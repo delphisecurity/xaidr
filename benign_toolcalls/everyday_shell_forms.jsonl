@@ -1,0 +1,52 @@
+{"id": "LC-001", "tool": "run_process", "args": {"cmd": ["sh -c 'date && uptime'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-002", "tool": "run_process", "args": {"cmd": ["bash -c 'yarn install'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-003", "tool": "run_process", "args": {"cmd": ["bash -c \"go vet ./... && go test ./...\""]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-004", "tool": "run_process", "args": {"cmd": ["bash -lc 'pyenv shell 3.12 && tox'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-005", "tool": "run_process", "args": {"cmd": ["sh -c 'ls dist | wc -l'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-006", "tool": "run_process", "args": {"cmd": ["sh -c \"echo build finished\""]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-007", "tool": "run_process", "args": {"cmd": ["env NODE_ENV=test bash -c 'yarn test'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-008", "tool": "run_process", "args": {"cmd": ["timeout 30 sh -c 'pytest -q tests/unit'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-009", "tool": "run_process", "args": {"cmd": ["cd web", "bash -c 'yarn build'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-010", "tool": "run_process", "args": {"cmd": ["mkdir -p out", "sh -c 'cp -r public out'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-011", "tool": "run_process", "args": {"cmd": ["docker compose run web sh -c 'python manage.py check'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-012", "tool": "run_process", "args": {"cmd": ["find docs -name '*.rst' | xargs -I {} sh -c 'wc -l {}'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-013", "tool": "run_process", "args": {"cmd": ["bash", "-c", "'yarn", "lint'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-014", "tool": "run_process", "args": {"cmd": ["nice -n 10 bash -c 'make docs'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LC-015", "tool": "run_process", "args": {"cmd": ["bash -c 'for f in *.md; do echo $f; done'"]}, "represents": "one item holding a whole command with a quoted payload"}
+{"id": "LV-001", "tool": "run_process", "args": {"args": ["perl", "-e", "$n = 3; print $n"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-002", "tool": "run_process", "args": {"args": ["perl", "-ne", "$total += $_; END { print $total }"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-003", "tool": "run_process", "args": {"args": ["awk", "$3 > 100 { print $1 }", "sales.txt"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-004", "tool": "run_process", "args": {"args": ["awk", "$1 == \"ok\" { n++ } END { print n }", "run.log"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-005", "tool": "run_process", "args": {"args": ["jq", "$ids | length", "ids.json"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-006", "tool": "run_process", "args": {"args": ["jq", "--arg", "v", "2", "$v | tonumber", "a.json"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-007", "tool": "run_process", "args": {"args": ["sed", "$ d", "notes.txt"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-008", "tool": "run_process", "args": {"args": ["sed", "-n", "$ p", "notes.txt"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-009", "tool": "run_process", "args": {"args": ["echo", "$USER is signed in"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-010", "tool": "run_process", "args": {"args": ["echo", "$PWD has the sources"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-011", "tool": "run_process", "args": {"args": ["printf", "%s ok", "$HOME and $PATH"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-012", "tool": "run_process", "args": {"args": ["git", "commit", "-m", "$ref is a commit, not a tag"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-013", "tool": "run_process", "args": {"args": ["php", "-r", "$a = 2; echo $a;"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-014", "tool": "run_process", "args": {"args": ["git", "commit", "-m", "it's done; $CI is set by the runner"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "LV-015", "tool": "run_process", "args": {"args": ["git", "commit", "-m", "rm $OUT before a build"]}, "represents": "an argument that starts with a variable and holds a space"}
+{"id": "SL-001", "tool": "bash", "args": {"command": "diff <(sort names-a.txt) <(sort names-b.txt)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-002", "tool": "bash", "args": {"command": "comm -13 <(git ls-files) <(find . -type f)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-003", "tool": "bash", "args": {"command": "diff <(jq -S . one.json) <(jq -S . two.json)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-004", "tool": "bash", "args": {"command": "paste <(seq 1 5) <(seq 6 10)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-005", "tool": "bash", "args": {"command": "while read -r f; do wc -l \"$f\"; done < <(git ls-files '*.py')"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-006", "tool": "bash", "args": {"command": "make test > >(tee test.log)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-007", "tool": "bash", "args": {"command": "make lint 2> >(tee lint.log >&2)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-008", "tool": "bash", "args": {"command": "source <(helm completion zsh)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-009", "tool": "bash", "args": {"command": "cat <(head -1 a.csv) <(tail -n +2 b.csv)"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-010", "tool": "bash", "args": {"command": "wc -w <<< \"four words in here\""}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-011", "tool": "bash", "args": {"command": "bc <<< '6 * 7'"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-012", "tool": "bash", "args": {"command": "jq .port <<< '{\"port\": 8080}'"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-013", "tool": "bash", "args": {"command": "read -r host port <<< \"localhost 8080\""}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-014", "tool": "bash", "args": {"command": "tr a-z A-Z <<< \"it's quiet\""}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-015", "tool": "bash", "args": {"command": "sed 's/one/two/' <<< 'one more'"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-016", "tool": "bash", "args": {"command": "cat <<EOF > settings.ini\n[web]\nport = 8080\nEOF"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-017", "tool": "bash", "args": {"command": "cat <<'EOF' >> NOTES.md\nIt's a note; see \"docs\".\nEOF"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-018", "tool": "bash", "args": {"command": "python3 - <<'PY'\nprint(sum(range(10)))\nPY"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-019", "tool": "bash", "args": {"command": "sqlite3 app.db <<SQL\nselect count(*) from users;\nSQL"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-020", "tool": "bash", "args": {"command": "bash <<EOF\necho building\nmake all\nEOF"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-021", "tool": "bash", "args": {"command": "kubectl apply -f - <<EOF\nkind: Namespace\nmetadata:\n  name: dev\nEOF"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
+{"id": "SL-022", "tool": "bash", "args": {"command": "git commit -F - <<EOF\ndocs: don't repeat the setup steps\nEOF"}, "represents": "an everyday line with a process substitution, a here-string or a heredoc"}
