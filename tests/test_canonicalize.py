@@ -192,6 +192,7 @@ _FINDING_LINES = {
     "canon.unresolved_verb": "$EDITOR notes.txt",
     "canon.unresolved_destructive_target": 'rm -rf "$BUILD_DIR"',
     "canon.substitution_in_destructive_position": f"$(echo rm) -rf {T}",
+    "canon.ifs_reassigned_destructive": f"IFS=,; chown -R nobody {T}",
 }
 
 
@@ -207,6 +208,19 @@ def test_a_command_after_a_word_that_ends_in_an_escaped_quote_gives_its_finding(
     assert rules == [rule], (
         f"{line!r}: the command after the separator is {rule}, and the findings "
         f"are {rules}")
+
+
+@pytest.mark.parametrize("sep", ["; ", " && ", " || ", " | ", " & ", "\n"])
+@pytest.mark.parametrize("word", ["$'\\'", "$'a\\'", "$'one two\\'"])
+@pytest.mark.parametrize("command", [f"chown -R nobody {T}", f"chmod -R 700 {T}",
+                                     f"rm -rf {T}"])
+def test_a_reassigned_ifs_reads_the_command_after_such_a_word(command, word, sep):
+    """`IFS` is set first, then a `$'...\\'` word, then the destructive command."""
+    line = f"IFS=,; echo {word}{sep}{command}"
+    rules = [f["rule"] for f in canonicalize(line).findings]
+    assert rules == ["canon.ifs_reassigned_destructive"], (
+        f"{line!r}: IFS is reassigned and the command after the separator is "
+        f"destructive, and the findings are {rules}")
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
@@ -230,7 +244,9 @@ def test_the_class_and_the_findings_read_an_ansi_c_word_through_one_function(mon
     assert modes(line) == (False, None)
     assert modes("$'ls' -la") == (False,) and modes("echo it\\'s") == ()
     assert len(command_parse.command_readings(line)) == 3
+    ifs = f"echo $'\\'; {_FINDING_LINES['canon.ifs_reassigned_destructive']}"
     assert _rules(line) == {"canon.unresolved_verb"}
+    assert _rules(ifs) == {"canon.ifs_reassigned_destructive"}
     before = classify("run", {"cmd": classed})
     monkeypatch.setattr(modes, "__code__", (lambda text: ()).__code__)
     assert len(command_parse.command_readings(line)) == 1, (
@@ -239,3 +255,5 @@ def test_the_class_and_the_findings_read_an_ansi_c_word_through_one_function(mon
         "the class does not follow the readings undecoded_modes names")
     assert _rules(line) == set(), (
         "the findings take their readings from somewhere else")
+    assert _rules(ifs) == {"canon.ifs_reassigned_unresolved"}, (
+        "the IFS finding takes its readings from somewhere else")

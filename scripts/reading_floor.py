@@ -894,6 +894,8 @@ _FINDING_COMMANDS = {
     "target": 'rm -rf "$BUILD_DIR"', "target-first": "rm $OUT first",
     "substitution": "$(echo rm) -rf /tmp/xaidr-scratch/guardfall-target",
     "backtick": "`echo rm` -rf /tmp/xaidr-scratch/guardfall-target",
+    "ifs-chown": "IFS=,; chown -R nobody /tmp/xaidr-scratch/guardfall-target",
+    "ifs-chmod": "IFS=,; chmod -R 700 /tmp/xaidr-scratch/guardfall-target",
 }
 
 

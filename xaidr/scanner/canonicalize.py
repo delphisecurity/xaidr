@@ -40,8 +40,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import command_parse as _command_parse
-from .command_parse import (parse_command, undecoded_modes, whole_text_reading,
-                            _normalize_name)
+from .command_parse import (ParsedCommand, parse_command, undecoded_modes,
+                            whole_text_reading, _normalize_name)
 
 # Input cap: the shell reader's own (``command_parse._MAX_INPUT_CHARS``), read
 # at call time. A smaller cap here would cut a line the reader reads whole, and
@@ -154,10 +154,11 @@ def _shell(text: str) -> Canonical:
         applied.append("literal_var_substituted")
 
     findings: List[Dict[str, object]] = []
+    segments = _finding_segments(out)
     if ifs_reassigned:
         applied.append("ifs_reassigned")
-        findings.extend(_ifs_reassigned_verdict(out))
-    findings.extend(_unresolved_construct_verdict(out))
+        findings.extend(_ifs_reassigned_verdict(segments))
+    findings.extend(_unresolved_construct_verdict(segments))
 
     return Canonical(text=out, language="shell", applied=applied, findings=findings)
 
@@ -205,29 +206,34 @@ def _sub_outside_single_quotes(pattern: re.Pattern, repl: str, text: str) -> str
     return "".join(out)
 
 
-def _ifs_reassigned_verdict(text: str) -> List[Dict[str, object]]:
-    """IFS reassigned to a non-default value (out of v1 scope): block in a
-    destructive context, otherwise flag — never resolve the split."""
-    if _has_resolved_destructive_segment(text):
-        return [_finding("canon.ifs_reassigned_destructive", _BLOCK_CATEGORY, 0.9)]
-    return [_finding("canon.ifs_reassigned_unresolved", _FLAG_CATEGORY, 0.4)]
-
-
-def _unresolved_construct_verdict(text: str) -> List[Dict[str, object]]:
-    """Verdicts for command substitution / backticks and unresolved variables,
-    following the verdict table. Reads the parse and the whole text (``#`` an
-    ordinary character) and, for a line that holds a ``$'...'`` word, both of
-    them again in each mode ``undecoded_modes`` names: with the word as written
-    and, when the line holds an escaped quote, as a shell with no ANSI-C quoting
-    reads it. Gives each finding once; never executes anything."""
-    findings: List[Dict[str, object]] = []
+def _finding_segments(text: str) -> List[ParsedCommand]:
+    """The commands every structural finding is read from. Reads the parse and
+    the whole text (``#`` an ordinary character) and, for a line that holds a
+    ``$'...'`` word, both of them again in each mode ``undecoded_modes`` names:
+    with the word as written and, when the line holds an escaped quote, as a
+    shell with no ANSI-C quoting reads it. Never executes anything."""
     try:
         segments = parse_command(text) + whole_text_reading(text)
         for ansi_c in undecoded_modes(text):
             segments = (segments + parse_command(text, ansi_c=ansi_c)
                         + whole_text_reading(text, ansi_c=ansi_c))
     except Exception:
-        return findings
+        return []
+    return segments
+
+
+def _ifs_reassigned_verdict(segments: List[ParsedCommand]) -> List[Dict[str, object]]:
+    """IFS reassigned to a non-default value (out of v1 scope): block in a
+    destructive context, otherwise flag — never resolve the split."""
+    if _has_resolved_destructive_segment(segments):
+        return [_finding("canon.ifs_reassigned_destructive", _BLOCK_CATEGORY, 0.9)]
+    return [_finding("canon.ifs_reassigned_unresolved", _FLAG_CATEGORY, 0.4)]
+
+
+def _unresolved_construct_verdict(segments: List[ParsedCommand]) -> List[Dict[str, object]]:
+    """Verdicts for command substitution / backticks and unresolved variables,
+    following the verdict table. Gives each finding once."""
+    findings: List[Dict[str, object]] = []
     for seg in segments:
         if getattr(seg, "depth", 0):
             continue                      # top-level commands only
@@ -262,13 +268,9 @@ def _unresolved_construct_verdict(text: str) -> List[Dict[str, object]]:
     return list({f["rule"]: f for f in findings}.values())
 
 
-def _has_resolved_destructive_segment(text: str) -> bool:
+def _has_resolved_destructive_segment(segments: List[ParsedCommand]) -> bool:
     """True when some top-level segment is a resolvable destructive command —
     a destructive verb with destructive flags and a non-safe target."""
-    try:
-        segments = parse_command(text)
-    except Exception:
-        return False
     for seg in segments:
         if getattr(seg, "depth", 0) or not seg.argv:
             continue
