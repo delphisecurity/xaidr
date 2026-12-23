@@ -26,13 +26,17 @@ still reconcile against the whole range (docs/releasing.md, step 1).
 - A `$'...'` word is read both decoded and as written, with its quotes taken
   out and its escapes kept, in every reading of a command line: with no
   comment, in comment text and in list items (`command_readings`). The
-  stricter reading wins, for the class and for the findings. A line that also
+  stricter reading wins, for the class and for the findings, and the structural
+  findings take the same readings of such a word as the classifier
+  (`undecoded_modes`). A line that also
   holds an escaped quote is read, too, as a shell with no ANSI-C quoting reads
   it, where a backslash does not keep a quote from closing the word.
 - A call could not be read in two cases (`shell.over_cap`): a string under
   `command`, `cmd`, `shell` or `script` at the top level of the arguments holds
-  a quote that never closes, outside a comment; or an input is past a size
-  bound, in the line itself or in a payload of it. Every other reading is
+  a quote that never closes, outside a comment, where a `$'...'` word with no
+  closing quote of its own is read as a `'...'` word, in which a backslash does
+  not escape a quote (so the quote in `echo $'\'` closes); or an input is past a
+  size bound, in the line itself or in a payload of it. Every other reading is
   derived from the text: a payload of `sh -c` and the like, a line of a list, a
   value under a nested key, comment text, a decoded or canonical line. One that
   cannot be read gives its class and is no finding by itself, and neither is a

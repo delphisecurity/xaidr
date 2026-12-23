@@ -360,6 +360,15 @@ def whole_text_reading(text: str, ansi_c: Optional[bool] = True) -> List[ParsedC
     return parse_command(text, comments=False, ansi_c=ansi_c)
 
 
+def undecoded_modes(text: str) -> tuple:
+    """The ``ansi_c`` values that read a ``$'...'`` word of ``text`` other than
+    decoded: as written and, when the text holds an escaped quote, as a shell
+    with no ANSI-C quoting reads it. Empty when it holds no such word."""
+    if "$'" not in text:
+        return ()
+    return (False, None) if "\\'" in text else (False,)
+
+
 def command_readings(text: str) -> List[tuple]:
     """Every reading of a command line: ``[(segments, alternative)]``.
 
@@ -377,9 +386,7 @@ def command_readings(text: str) -> List[tuple]:
     out = [(parse_command(text), False)]
     if not isinstance(text, str):
         return out
-    undecoded: tuple = ()
-    if "$'" in text:
-        undecoded = (False, None) if "\\'" in text else (False,)
+    undecoded = undecoded_modes(text)
     for ansi_c in undecoded:
         out.append((parse_command(text, ansi_c=ansi_c), True))
     if "#" in text:
